@@ -1,0 +1,106 @@
+package aquakafka.network;
+
+import aquakafka.observe.ConnectionInfo;
+import aquakafka.protocol.InvalidRequestException;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
+import java.util.Arrays;
+
+/** 접속 하나 - 요청은 길이 4바이트 + 내용, 통신 스레드 하나가 전담 */
+final class Connection {
+
+    /** socket.request.max.bytes 기본값 */
+    private static final int MAX_REQUEST = 100 * 1024 * 1024;
+    /** 길이만 크게 적은 요청이 메모리를 잡지 않게 - 받은 만큼만 늘림 */
+    private static final int FIRST_CHUNK = 64 * 1024;
+    private static final int UNKNOWN = -1;
+
+    final int id;
+    final SocketChannel channel;
+    final String remote;
+    long lastActive = System.nanoTime();
+    /** 화면 스레드도 읽음 */
+    volatile int requests;
+    volatile String client = "";
+    volatile String software = "";
+
+    private final long openedAt = System.currentTimeMillis();
+    private byte[] frame = new byte[4];
+    private int filled;
+    /** 길이 4바이트 포함 - 길이를 읽기 전이면 UNKNOWN */
+    private int frameSize = UNKNOWN;
+    private ByteBuffer out;
+
+    Connection(int id, SocketChannel channel, String remote) {
+        this.id = id;
+        this.channel = channel;
+        this.remote = remote;
+    }
+
+    ConnectionInfo info() {
+        return new ConnectionInfo(id, remote, openedAt, client, software, requests);
+    }
+
+    /** 요청 하나가 다 모이면 길이 4바이트 포함 전체, 아직이면 null */
+    byte[] read() throws IOException {
+        if (frameSize == UNKNOWN) {
+            if (!fill(4)) {
+                return null;
+            }
+            frameSize = 4 + checkSize(ByteBuffer.wrap(frame).getInt());
+        }
+        if (!fill(frameSize)) {
+            return null;
+        }
+        byte[] complete = Arrays.copyOf(frame, frameSize);
+        frame = new byte[4];
+        filled = 0;
+        frameSize = UNKNOWN;
+        return complete;
+    }
+
+    private static int checkSize(int size) {
+        if (size < 0) {
+            throw new InvalidRequestException("Invalid receive (size = " + size + ")");
+        }
+        if (size > MAX_REQUEST) {
+            throw new InvalidRequestException("Invalid receive (size = " + size + " larger than " + MAX_REQUEST + ")");
+        }
+        return size;
+    }
+
+    /** target 바이트까지 다 찼으면 true, 더 올 때까지 기다려야 하면 false */
+    private boolean fill(int target) throws IOException {
+        while (filled < target) {
+            if (filled == frame.length) {
+                frame = Arrays.copyOf(frame, (int) Math.min(target, Math.max(FIRST_CHUNK, frame.length * 2L)));
+            }
+            int count = channel.read(ByteBuffer.wrap(frame, filled, frame.length - filled));
+            if (count < 0) {
+                throw new EOFException();
+            }
+            if (count == 0) {
+                return false;
+            }
+            filled += count;
+        }
+        return true;
+    }
+
+    void respond(byte[] response) {
+        out = ByteBuffer.wrap(response);
+    }
+
+    /** 다 보냈으면 true */
+    boolean flush() throws IOException {
+        channel.write(out);
+        if (out.hasRemaining()) {
+            return false;
+        }
+        out = null;
+        return true;
+    }
+}

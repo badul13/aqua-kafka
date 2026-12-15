@@ -1,0 +1,621 @@
+:root {
+  color-scheme: light;
+  --ink: #15171c;
+  --soft: #646a75;
+  --faint: #a3a9b3;
+  --hair: #d5d9df;
+  --ground: #f2f4f6;
+  --surface: #fff;
+  --bad: #c0281d;
+  --mono: 'Cascadia Mono', 'D2Coding', Consolas, monospace;
+  --columns: minmax(290px, 27fr) 56px minmax(0, 43fr) 56px minmax(250px, 30fr);
+  font-family: Pretendard, 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--ground);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+h1,
+h2,
+h3,
+b {
+  font-size: inherit;
+  font-weight: 600;
+}
+
+i {
+  font-style: normal;
+}
+
+.note,
+time {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--soft);
+}
+
+.none {
+  padding: 4px 16px;
+  color: var(--soft);
+}
+
+.app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 머리 - 세 구역 이름 */
+
+.heads,
+.stage {
+  display: grid;
+  grid-template-columns: var(--columns);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 16px 16px 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.head h2 {
+  font-size: 15px;
+}
+
+.waiting,
+.status {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.broker-head {
+  grid-column: 3;
+  padding-inline: 32px;
+  background: var(--surface);
+  border: solid var(--hair);
+  border-width: 0 1px;
+}
+
+.clients-head {
+  /* 목록의 스크롤 막대 자리만큼 */
+  padding-left: 26px;
+}
+
+.topics-head {
+  grid-column: 5;
+  padding-inline: 0 24px;
+}
+
+.offline .status {
+  font-weight: 600;
+  color: var(--bad);
+}
+
+/* 본문 - 구역마다 따로 스크롤 */
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.scroll,
+.messages {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hair) transparent;
+}
+
+.more {
+  padding: 4px 16px;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.more:hover,
+button.follow:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 세 구역을 잇는 선 */
+
+.links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.links path {
+  fill: none;
+}
+
+.links .inlet {
+  fill: var(--surface);
+}
+
+.links .inlet-edge {
+  stroke: var(--hair);
+}
+
+.links .outlet {
+  stroke-width: 2;
+  stroke-dasharray: 1;
+  animation: flow 0.45s ease-out;
+}
+
+@keyframes flow {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+/* 클라이언트 - 한 줄이 물음과 답 */
+
+.clients {
+  grid-column: 1;
+  padding-bottom: 32px;
+  /* 스크롤 막대를 왼쪽 끝으로 - 고른 줄이 브로커까지 이어지게 */
+  direction: rtl;
+  scrollbar-gutter: stable;
+}
+
+.clients > * {
+  direction: ltr;
+}
+
+.client {
+  padding-bottom: 18px;
+}
+
+.client h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 16px;
+  color: var(--soft);
+}
+
+.client h3.live {
+  color: var(--ink);
+}
+
+.client time,
+.topic time {
+  margin-left: auto;
+}
+
+.turn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 16px;
+  white-space: nowrap;
+  transition: opacity 0.15s;
+}
+
+.turn:hover {
+  background: #e8ebef;
+}
+
+.turn.on {
+  background: var(--surface);
+  box-shadow:
+    inset 0 1px var(--hair),
+    inset 0 -1px var(--hair);
+}
+
+.turn.dim {
+  opacity: 0.35;
+}
+
+.target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.target i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+}
+
+.times {
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.leader {
+  flex: 1;
+  min-width: 12px;
+  border-top: 1px solid var(--hair);
+}
+
+.answer {
+  color: var(--soft);
+}
+
+.turn.on .answer {
+  color: var(--ink);
+}
+
+.refused .answer,
+.refused .result,
+.turn.on.refused .answer,
+.problem {
+  color: var(--bad);
+}
+
+/* 브로커 안쪽 - 지금 보는 요청 하나 */
+
+.broker {
+  grid-column: 3;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: solid var(--hair);
+  border-width: 0 1px;
+}
+
+.entry {
+  position: relative;
+  padding: 14px 32px 20px;
+}
+
+.entry h1 {
+  padding-right: 100px;
+  font-size: 24px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.entry h1 b {
+  margin-left: 8px;
+  font-weight: 700;
+}
+
+.result {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.entry dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+  margin-top: 16px;
+}
+
+.entry dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--soft);
+}
+
+.follow {
+  position: absolute;
+  top: 22px;
+  right: 32px;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+button.follow {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 32px;
+}
+
+.message {
+  padding: 0 20px 20px;
+}
+
+.message h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 8px 12px 6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--ink);
+}
+
+.problem {
+  padding: 4px 12px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 11fr) minmax(0, 8fr) 232px;
+  gap: 16px;
+  width: 100%;
+  padding: 3px 12px 3px 0;
+  white-space: nowrap;
+}
+
+.field:hover {
+  background: var(--ground);
+}
+
+.field > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.field .note {
+  margin-left: 6px;
+}
+
+.value {
+  font-weight: 600;
+}
+
+.value.empty {
+  font-weight: 400;
+  color: var(--faint);
+}
+
+/* 머리와 본문의 경계 */
+.body-start {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--hair);
+}
+
+.item svg {
+  margin: 0 8px 1px 0;
+  fill: none;
+  stroke: var(--soft);
+  stroke-width: 1.5;
+}
+
+.item .name {
+  color: var(--soft);
+}
+
+.bytes {
+  font: 12px/20px var(--mono);
+  color: var(--soft);
+}
+
+.bytes i {
+  margin-right: 6px;
+}
+
+/* 길이 표기 바이트 - 값과 구분 */
+.bytes .prefix,
+.bytes .rest {
+  color: var(--faint);
+}
+
+.waiting-first {
+  padding: 14px 32px;
+}
+
+.waiting-first h1 {
+  font-size: 24px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
+
+.waiting-first code {
+  font: 13px var(--mono);
+  color: var(--soft);
+}
+
+/* 토픽 - 파티션 한 줄이 메시지가 쌓일 빈 칸들 */
+
+.topics {
+  grid-column: 5;
+  scrollbar-gutter: stable;
+  padding: 0 24px 32px 0;
+}
+
+.topic {
+  padding-bottom: 22px;
+}
+
+.topic h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0 6px 10px;
+  border-left: 0;
+  background: linear-gradient(var(--line), var(--line)) left center / 4px 14px no-repeat;
+}
+
+.topic-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+
+.topic h3 .note,
+.topic h3 time {
+  flex: none;
+}
+
+.topic ol {
+  list-style: none;
+}
+
+.topic li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+
+.index {
+  width: 22px;
+  flex: none;
+  font-size: 12px;
+  text-align: right;
+  color: var(--soft);
+}
+
+.log {
+  --cell: 24px;
+  flex: 1;
+  height: 18px;
+  border-left: 2px solid var(--line);
+  background:
+    linear-gradient(var(--hair), var(--hair)) top / 100% 1px no-repeat,
+    linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--cell) - 1px), var(--hair) 0 var(--cell)),
+    var(--surface);
+  /* 끝없이 이어지는 줄 - 오른쪽으로 갈수록 사라짐 */
+  mask-image: linear-gradient(90deg, #000 35%, transparent);
+}
+
+.topic .more {
+  padding-inline: 32px;
+}
+
+/* 노트북 폭 - 바이트는 짧게 */
+
+@media (max-width: 1500px) {
+  .field {
+    grid-template-columns: minmax(0, 11fr) minmax(0, 8fr) 140px;
+  }
+}
+
+@media (max-width: 1200px) {
+  :root {
+    --columns: minmax(270px, 27fr) 36px minmax(0, 43fr) 36px minmax(200px, 22fr);
+  }
+
+  .broker-head,
+  .entry,
+  .waiting-first {
+    padding-inline: 20px;
+  }
+
+  .follow {
+    right: 20px;
+  }
+
+  .message {
+    padding-inline: 8px;
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .bytes,
+  .topic time {
+    display: none;
+  }
+
+  /* 자리가 모자라면 토픽 이름보다 답을 먼저 줄임 */
+  .answer {
+    flex-shrink: 8;
+    min-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .leader {
+    min-width: 0;
+  }
+}
+
+/* 좁은 화면 - 브로커 안쪽을 맨 위에, 전체가 한 번에 스크롤 */
+
+@media (max-width: 860px) {
+  .app {
+    height: auto;
+  }
+
+  .heads {
+    display: none;
+  }
+
+  .stage {
+    display: block;
+  }
+
+  .stage,
+  .clients {
+    padding-bottom: 24px;
+  }
+
+  .links {
+    display: none;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .broker {
+    order: -1;
+    height: 70vh;
+    border-width: 0 0 1px;
+  }
+
+  .clients {
+    max-height: 60vh;
+  }
+
+  .topics {
+    padding-inline: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

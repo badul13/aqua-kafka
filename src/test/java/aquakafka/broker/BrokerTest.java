@@ -1,0 +1,215 @@
+package aquakafka.broker;
+
+import aquakafka.protocol.Api;
+import aquakafka.protocol.ErrorCode;
+import aquakafka.protocol.RequestHeader;
+import aquakafka.protocol.Struct;
+import aquakafka.protocol.Uuids;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/** 기대값은 Kafka 4.3.0 에 같은 요청을 보내 확인한 응답 */
+class BrokerTest {
+
+    private final Topics topics = new Topics(1, 2);
+    private final Broker broker = broker(true);
+
+    private Broker broker(boolean autoCreate) {
+        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics);
+    }
+
+    private static Struct topic(String name, int partitions, int replicas) {
+        return new Struct().set("Name", name).set("NumPartitions", partitions)
+                .set("ReplicationFactor", (short) replicas).set("Assignments", List.of()).set("Configs", List.of());
+    }
+
+    private static Struct assigned(String name, List<Map.Entry<Integer, List<Integer>>> plan) {
+        List<Struct> assignments = new ArrayList<>();
+        plan.forEach(p -> assignments.add(new Struct().set("PartitionIndex", p.getKey())
+                .set("BrokerIds", p.getValue())));
+        return topic(name, -1, -1).set("Assignments", assignments);
+    }
+
+    private List<Struct> create(boolean validateOnly, Struct... requested) {
+        return broker.handle(new RequestHeader(Api.CREATE_TOPICS, 7, 1, ""), new Struct()
+                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly)).structs("Topics");
+    }
+
+    private void assertRejected(ErrorCode error, String message, Struct requested) {
+        Struct result = create(false, requested).getFirst();
+        assertEquals(error, ErrorCode.of(result.int16("ErrorCode")));
+        assertEquals(message, result.string("ErrorMessage"));
+    }
+
+    private static Struct ask(String name, UUID id) {
+        return new Struct().set("Name", name).set("TopicId", id);
+    }
+
+    private static Struct metadata(Broker broker, int version, boolean create, List<Struct> requested) {
+        return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set("Topics", requested)
+                .set("AllowAutoTopicCreation", create).set("IncludeTopicAuthorizedOperations", false)
+                .set("IncludeClusterAuthorizedOperations", false));
+    }
+
+    private static List<String> names(Struct response) {
+        return response.structs("Topics").stream().map(topic -> topic.string("Name")).toList();
+    }
+
+    @Test
+    void 토픽_생성과_목록() {
+        Struct created = create(false, topic("orders", 3, 1)).getFirst();
+        assertEquals(0, created.int16("ErrorCode"));
+        assertEquals(3, created.int32("NumPartitions"));
+        assertEquals(3, topics.get("orders").partitions().size());
+        assertEquals(List.of("orders"), names(metadata(broker, 12, false, null)));
+    }
+
+    @Test
+    void 기본값은_브로커_설정의_파티션_수() {
+        create(false, topic("t", -1, -1));
+        assertEquals(2, topics.get("t").partitions().size());
+    }
+
+    @Test
+    void 검사만_하면_만들지_않음() {
+        assertEquals(0, create(true, topic("t", 1, 1)).getFirst().int16("ErrorCode"));
+        assertNull(topics.get("t"));
+    }
+
+    @Test
+    void 생성_거절_사유() {
+        create(false, topic("a.b", 1, 1));
+        assertRejected(ErrorCode.TOPIC_ALREADY_EXISTS, "Topic 'a.b' already exists.", topic("a.b", 1, 1));
+        assertRejected(ErrorCode.INVALID_TOPIC_EXCEPTION, "Topic 'a_b' collides with existing topic: a.b",
+                topic("a_b", 1, 1));
+        assertRejected(ErrorCode.INVALID_TOPIC_EXCEPTION, "Topic name is invalid: the empty string is not allowed",
+                topic("", 1, 1));
+        assertRejected(ErrorCode.INVALID_PARTITIONS, "Number of partitions was set to an invalid non-positive value.",
+                topic("t", 0, 1));
+        assertRejected(ErrorCode.INVALID_REPLICATION_FACTOR,
+                "Replication factor must be larger than 0, or -1 to use the default value.", topic("t", 1, 0));
+        assertRejected(ErrorCode.INVALID_REPLICATION_FACTOR, "Unable to replicate the partition 3 time(s): The target"
+                + " replication factor of 3 cannot be reached because only 1 broker(s) are registered or some brokers"
+                + " have all their log directories cordoned.", topic("t", 1, 3));
+        assertRejected(ErrorCode.INVALID_CONFIG, "Unknown topic config name: no.such", topic("t", 1, 1)
+                .set("Configs", List.of(new Struct().set("Name", "no.such").set("Value", "1"))));
+        assertRejected(ErrorCode.INVALID_REQUEST, "Creation of internal topic __cluster_metadata is prohibited.",
+                topic("__cluster_metadata", 1, 1));
+        assertEquals(List.of("a.b"), topics.all().stream().map(Topic::name).toList());
+    }
+
+    @Test
+    void 같은_이름을_동시에_만들면_하나만_성공() throws Exception {
+        try (ExecutorService threads = Executors.newFixedThreadPool(8)) {
+            for (int round = 0; round < 200; round++) {
+                String name = "t" + round;
+                Callable<Integer> task = () -> create(false, topic(name, 50, 1)).getFirst().int16("ErrorCode");
+                int created = 0;
+                for (Future<Integer> result : threads.invokeAll(Collections.nCopies(8, task))) {
+                    created += result.get() == 0 ? 1 : 0;
+                }
+                assertEquals(1, created, name);
+            }
+        }
+    }
+
+    @Test
+    void 이름_길이_경계() {
+        assertNull(TopicNames.problem("x".repeat(249)));
+        assertNotNull(TopicNames.problem("x".repeat(250)));
+        assertNotNull(TopicNames.problem("한글"));
+    }
+
+    @Test
+    void 수동_배치() {
+        assertEquals(0, create(false, assigned("ok", List.of(Map.entry(1, List.of(1)), Map.entry(0, List.of(1)))))
+                .getFirst().int16("ErrorCode"));
+        assertEquals(2, topics.get("ok").partitions().size());
+        assertRejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
+                "partitions should be a consecutive 0-based integer sequence",
+                assigned("t", List.of(Map.entry(0, List.of(1)), Map.entry(2, List.of(1)))));
+        assertRejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
+                "The manual partition assignment includes broker 9, but no such broker is registered.",
+                assigned("t", List.of(Map.entry(0, List.of(9)))));
+    }
+
+    @Test
+    void 중복_이름은_둘_다_거절하고_나머지는_생성() {
+        List<Struct> results = create(false, topic("dup", 1, 1), topic("dup", 1, 1), topic("other", 1, 1));
+        assertEquals(List.of("other", "dup"), results.stream().map(r -> r.string("Name")).toList());
+        assertNull(topics.get("dup"));
+        assertNotNull(topics.get("other"));
+    }
+
+    @Test
+    void 파티션_합계_만_개_초과는_요청_전체_거절() {
+        List<Struct> results = create(false, topic("big", 10_001, 1), topic("small", 1, 1));
+        results.forEach(result -> assertEquals(ErrorCode.POLICY_VIOLATION.code(), result.int16("ErrorCode")));
+        assertNull(topics.get("small"));
+    }
+
+    @Test
+    void 자동_생성은_첫_응답에_없음_다음부터_있음() {
+        List<Struct> request = List.of(ask("auto", Uuids.ZERO));
+        assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(),
+                metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
+        assertEquals(0, metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
+    }
+
+    @Test
+    void 자동_생성은_브로커와_요청이_모두_허용할_때만() {
+        metadata(broker(false), 12, true, List.of(ask("a", Uuids.ZERO)));
+        metadata(broker(true), 12, false, List.of(ask("b", Uuids.ZERO)));
+        assertEquals(List.of(), topics.all());
+    }
+
+    @Test
+    void v0_은_빈_목록이_전체_v1_부터는_null_이_전체() {
+        create(false, topic("t", 1, 1));
+        assertEquals(List.of("t"), names(metadata(broker, 0, false, List.of())));
+        assertEquals(List.of(), names(metadata(broker, 1, false, List.of())));
+        assertEquals(List.of("t"), names(metadata(broker, 1, false, null)));
+    }
+
+    @Test
+    void 토픽_번호_조회는_v12_부터() {
+        create(false, topic("t", 1, 1));
+        List<Struct> request = List.of(ask(null, topics.get("t").id()), ask(null, UUID.randomUUID()));
+        List<Struct> found = metadata(broker, 12, false, request).structs("Topics");
+        assertEquals("t", found.getFirst().string("Name"));
+        assertEquals(ErrorCode.UNKNOWN_TOPIC_ID.code(), found.getLast().int16("ErrorCode"));
+        assertEquals(ErrorCode.INVALID_REQUEST.code(),
+                metadata(broker, 10, false, request).structs("Topics").getFirst().int16("ErrorCode"));
+    }
+
+    @Test
+    void 모르는_ApiVersions_버전에는_자기_범위만() {
+        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null);
+        assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16("ErrorCode"));
+        assertEquals(1, response.structs("ApiKeys").size());
+        assertEquals(18, response.structs("ApiKeys").getFirst().int16("ApiKey"));
+    }
+
+    @Test
+    void 토픽_번호_표기는_22글자이고_빼기로_시작하지_않음() {
+        for (int i = 0; i < 1000; i++) {
+            String text = Uuids.text(Uuids.random());
+            assertEquals(22, text.length());
+            assertFalse(text.startsWith("-"));
+        }
+    }
+}

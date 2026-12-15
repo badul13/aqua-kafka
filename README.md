@@ -1,0 +1,47 @@
+# aqua-kafka
+
+Kafka 브로커를 Java로 직접 구현해 **클라이언트와 브로커가 주고받는 것을 그대로 들여다보는** 프로젝트.
+
+![대시보드](docs/dashboard.gif)
+
+`kafka-topics.sh` 로 토픽을 만들고 `kcat` 으로 조회하는 화면
+
+- 왼쪽: 접속한 클라이언트와 보낸 요청
+- 가운데: 고른 요청과 응답을 필드·값·바이트로 풀어 놓은 것
+- 오른쪽: 토픽과 파티션
+
+## 현재 상태
+
+- `kcat`, `kafka-topics.sh` 같은 Kafka 클라이언트가 그대로 접속
+- 토픽 조회·생성·자동 생성 (`ApiVersions` `Metadata` `CreateTopics`)
+- Kafka 4.3.0 기준, 같은 요청을 양쪽에 보내 응답을 대조하며 진행
+- 스레드 구조는 Kafka 와 같은 접속 수락 · 통신 · 요청 처리 분리
+- 토픽은 메모리에만 보관, 재시작하면 사라짐
+
+## 빌드 / 실행
+
+Java 21 이상, 대시보드 빌드에는 Node 필요
+
+```bash
+./gradlew build        # 빌드와 테스트
+./gradlew run          # 실행 (브로커 9092, 대시보드 http://localhost:8080)
+```
+
+토픽을 미리 만들어 두고 실행:
+
+```bash
+./gradlew run --args="--topic orders:3 --topic payments:6"
+```
+
+다른 터미널에서 접속:
+
+```bash
+kcat -b localhost:9092 -L
+kafka-topics.sh --bootstrap-server localhost:9092 --create --topic invoices --partitions 4
+```
+
+옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--node-id` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
+
+## 라이선스
+
+MIT

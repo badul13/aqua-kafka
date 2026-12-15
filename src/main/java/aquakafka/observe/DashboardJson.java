@@ -1,0 +1,187 @@
+package aquakafka.observe;
+
+import aquakafka.broker.Broker;
+import aquakafka.broker.Topic;
+import aquakafka.protocol.Api;
+import aquakafka.protocol.Dissection;
+import aquakafka.protocol.ErrorCode;
+import aquakafka.protocol.Spans;
+import aquakafka.protocol.Uuids;
+
+import java.util.HexFormat;
+import java.util.List;
+
+/** 화면으로 보내는 JSON - 모양은 dashboard/src/types.ts 와 1:1 */
+final class DashboardJson {
+
+    private DashboardJson() {
+    }
+
+    /** 접속할 때 한 번 - 도는 동안 바뀌지 않는 값 */
+    static String broker(Broker broker, long startedAt) {
+        Broker.Config config = broker.config();
+        StringBuilder out = new StringBuilder("{");
+        Json.field(out, "nodeId", config.nodeId());
+        Json.field(out, "clusterId", config.clusterId());
+        Json.field(out, "host", config.host());
+        Json.field(out, "port", config.port());
+        Json.field(out, "startedAt", startedAt);
+        Json.name(out, "apis");
+        out.append('[');
+        for (Api api : Api.values()) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "key", api.key());
+            Json.field(out, "name", api.label());
+            Json.field(out, "min", api.minVersion());
+            Json.field(out, "max", api.maxVersion());
+            out.append('}');
+        }
+        return out.append("]}").toString();
+    }
+
+    static String state(Broker broker, List<ConnectionInfo> connections, long exchanges) {
+        StringBuilder out = new StringBuilder("{");
+        Json.field(out, "requests", exchanges);
+        Json.name(out, "topics");
+        out.append('[');
+        for (Topic topic : broker.topics().all()) {
+            Json.separate(out);
+            topic(out, topic);
+        }
+        out.append(']');
+        Json.name(out, "connections");
+        out.append('[');
+        for (ConnectionInfo connection : connections) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "id", connection.id());
+            Json.field(out, "remote", connection.remote());
+            Json.field(out, "openedAt", connection.openedAt());
+            Json.field(out, "client", connection.client());
+            Json.field(out, "software", connection.software());
+            Json.field(out, "requests", connection.requests());
+            out.append('}');
+        }
+        return out.append("]}").toString();
+    }
+
+    private static void topic(StringBuilder out, Topic topic) {
+        out.append('{');
+        Json.field(out, "name", topic.name());
+        Json.field(out, "id", Uuids.text(topic.id()));
+        Json.field(out, "createdAt", topic.createdAt());
+        Json.name(out, "partitions");
+        out.append('[');
+        for (Topic.Partition partition : topic.partitions()) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "index", partition.index());
+            Json.field(out, "leader", partition.leader());
+            Json.field(out, "epoch", partition.leaderEpoch());
+            Json.name(out, "replicas");
+            out.append(partition.replicas());
+            Json.name(out, "isr");
+            out.append(partition.isr());
+            out.append('}');
+        }
+        out.append("]}");
+    }
+
+    static String events(List<Event> events) {
+        StringBuilder out = new StringBuilder("[");
+        for (Event event : events) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "seq", event.seq());
+            Json.field(out, "at", event.at());
+            Json.field(out, "connection", event.connection());
+            switch (event) {
+                case Event.Opened opened -> {
+                    Json.field(out, "type", "opened");
+                    Json.field(out, "remote", opened.remote());
+                }
+                case Event.Closed closed -> {
+                    Json.field(out, "type", "closed");
+                    Json.field(out, "reason", closed.reason());
+                }
+                case Event.Exchange exchange -> summary(out, exchange);
+            }
+            out.append('}');
+        }
+        return out.append(']').toString();
+    }
+
+    private static void summary(StringBuilder out, Event.Exchange exchange) {
+        Json.field(out, "type", "exchange");
+        Json.field(out, "apiKey", exchange.apiKey());
+        Json.field(out, "api", exchange.api());
+        Json.field(out, "version", exchange.version());
+        Json.field(out, "correlationId", exchange.correlationId());
+        Json.field(out, "client", exchange.client());
+        Json.field(out, "nanos", exchange.nanos());
+        Json.field(out, "requestSize", exchange.requestSize());
+        Json.field(out, "responseSize", exchange.responseSize());
+        Json.field(out, "error", errorName(exchange.error()));
+        Json.field(out, "problem", exchange.problem());
+        Json.field(out, "question", exchange.narration().question());
+        Json.field(out, "answer", exchange.narration().answer());
+        Json.name(out, "topics");
+        out.append('[');
+        for (String topic : exchange.narration().topics()) {
+            Json.separate(out);
+            Json.string(out, topic);
+        }
+        out.append(']');
+        Json.field(out, "all", exchange.narration().all());
+        Json.field(out, "refused", exchange.narration().refused());
+    }
+
+    private static String errorName(int code) {
+        if (code == 0) {
+            return null;
+        }
+        ErrorCode error = ErrorCode.of(code);
+        return error == null ? "error " + code : error.name();
+    }
+
+    /** 요청 하나의 바이트와 필드 - 화면이 고를 때만 만듦 */
+    static String wire(Event.Exchange exchange) {
+        StringBuilder out = new StringBuilder("{");
+        Json.field(out, "seq", exchange.seq());
+        Json.name(out, "request");
+        message(out, exchange.request(), exchange.requestSize(), Dissection.request(exchange.request()));
+        Json.name(out, "response");
+        if (exchange.response() == null) {
+            out.append("null");
+        } else {
+            message(out, exchange.response(), exchange.responseSize(),
+                    Dissection.response(exchange.apiKey(), exchange.version(), exchange.response()));
+        }
+        return out.append('}').toString();
+    }
+
+    private static void message(StringBuilder out, byte[] bytes, int size, Dissection.Result result) {
+        out.append('{');
+        Json.field(out, "size", size);
+        Json.field(out, "hex", HexFormat.of().formatHex(bytes));
+        Json.field(out, "headerEnd", result.headerEnd());
+        // 앞부분만 보관한 메시지는 끝이 모자란 게 당연 - 문제로 표시하지 않음
+        Json.field(out, "problem", bytes.length < size ? null : result.problem());
+        Json.name(out, "fields");
+        out.append('[');
+        for (Spans.Span span : result.spans()) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "depth", span.depth());
+            Json.field(out, "name", span.name());
+            Json.field(out, "type", span.type());
+            Json.field(out, "start", span.start());
+            Json.field(out, "end", span.end() < 0 ? bytes.length : span.end());
+            Json.field(out, "prefix", span.prefix());
+            Json.field(out, "value", span.value());
+            out.append('}');
+        }
+        out.append("]}");
+    }
+}

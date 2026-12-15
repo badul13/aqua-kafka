@@ -1,0 +1,99 @@
+package aquakafka.protocol;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** 메시지 값 - 필드 이름 → 값, 넣지 않은 필드는 쓸 때 기본값 */
+public final class Struct {
+
+    private final Map<String, Object> values = new LinkedHashMap<>();
+
+    public Struct set(String name, Object value) {
+        values.put(name, value);
+        return this;
+    }
+
+    public Struct error(ErrorCode error) {
+        return set("ErrorCode", error.code());
+    }
+
+    boolean has(String name) {
+        return values.containsKey(name);
+    }
+
+    Object get(String name) {
+        return values.get(name);
+    }
+
+    Iterable<String> names() {
+        return values.keySet();
+    }
+
+    public String string(String name) {
+        return (String) values.get(name);
+    }
+
+    public boolean bool(String name) {
+        return (Boolean) values.get(name);
+    }
+
+    public int int16(String name) {
+        return (Short) values.get(name);
+    }
+
+    public int int32(String name) {
+        return (Integer) values.get(name);
+    }
+
+    public UUID uuid(String name) {
+        return (UUID) values.get(name);
+    }
+
+    /** null 이면 null 배열 */
+    @SuppressWarnings("unchecked")
+    public List<Struct> structs(String name) {
+        return (List<Struct>) values.get(name);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Integer> int32s(String name) {
+        return (List<Integer>) values.get(name);
+    }
+
+    /** 응답 안 첫 번째 0 아닌 ErrorCode - 없으면 0 */
+    public int firstError() {
+        for (Map.Entry<String, Object> entry : values.entrySet()) {
+            int code = 0;
+            if (entry.getKey().equals("ErrorCode")) {
+                code = (Short) entry.getValue();
+            } else if (entry.getValue() instanceof List<?> list) {
+                for (Object item : list) {
+                    if (code == 0 && item instanceof Struct struct) {
+                        code = struct.firstError();
+                    }
+                }
+            }
+            if (code != 0) {
+                return code;
+            }
+        }
+        return 0;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof Struct struct && values.equals(struct.values);
+    }
+
+    @Override
+    public int hashCode() {
+        return values.hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return values.toString();
+    }
+}
