@@ -24,13 +24,14 @@ public sealed interface Event {
      * @param nanos         다 받은 뒤 응답을 만들기까지
      * @param request       길이 4바이트 포함 전체 바이트 - 너무 크면 앞부분만
      * @param requestSize   실제 크기
-     * @param response      거절했으면 null
+     * @param response      거절했으면 null, 클라이언트가 응답을 안 기다리면 빈 배열
      * @param error         응답 안 첫 오류 코드
      * @param problem       거절 이유 - 응답했으면 null
+     * @param emptyFetches  이 접속이 새 메시지 없이 끝난 Fetch 를 잇달아 몇 번째 보냈는지 - 아니면 0
      * @param narration     읽히는 말로 옮긴 요청과 응답
      */
     record Exchange(long seq, long at, int connection, int apiKey, String api, int version, int correlationId,
                     String client, long nanos, byte[] request, int requestSize, byte[] response, int responseSize,
-                    int error, String problem, Narration narration) implements Event {
+                    int error, String problem, int emptyFetches, Narration narration) implements Event {
     }
 }

@@ -52,11 +52,11 @@ public final class Codec {
     private static void readTags(List<Field> fields, int version, Struct struct, ByteBuffer in, Spans spans) {
         int start = in.position();
         int span = spans.open("_tagged_fields", "tags", start);
-        int count = readUnsignedVarint(in);
+        int count = Varints.readUnsigned(in);
         int prefix = in.position() - start;
         for (int i = 0; i < count; i++) {
-            int tag = readUnsignedVarint(in);
-            int size = readUnsignedVarint(in);
+            int tag = Varints.readUnsigned(in);
+            int size = Varints.readUnsigned(in);
             if (size > in.remaining()) {
                 throw new InvalidRequestException("tagged field " + tag + " larger than message");
             }
@@ -85,11 +85,17 @@ public final class Codec {
         Object value;
         int prefix = 0;
         if (field.type() == Type.STRING) {
-            int length = compact ? readUnsignedVarint(in) - 1 : in.getShort();
+            int length = compact ? Varints.readUnsigned(in) - 1 : in.getShort();
             prefix = in.position() - start;
             value = readString(field, version, length, in);
+        } else if (field.type() == Type.RECORDS) {
+            int length = compact ? Varints.readUnsigned(in) - 1 : in.getInt();
+            prefix = in.position() - start;
+            value = readRecords(field, version, length, in, spans);
+        } else if (field.type() == Type.STRUCT) {
+            value = readStruct(field.children(), version, flexible, in, spans);
         } else if (field.type() == Type.ARRAY) {
-            int length = compact ? readUnsignedVarint(in) - 1 : in.getInt();
+            int length = compact ? Varints.readUnsigned(in) - 1 : in.getInt();
             prefix = in.position() - start;
             value = readArray(field, version, flexible, length, in, spans);
         } else {
@@ -109,6 +115,19 @@ public final class Codec {
         byte[] bytes = new byte[length];
         in.get(bytes);
         return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static ByteBuffer readRecords(Field field, int version, int length, ByteBuffer in, Spans spans) {
+        if (length < 0) {
+            return nullValue(field, version);
+        }
+        int start = in.position();
+        spans.records(in, Math.min(in.limit(), start + length));
+        if (length > in.limit() - start) {
+            throw new BufferUnderflowException();
+        }
+        in.position(start + length);
+        return in.slice(start, length);
     }
 
     private static List<?> readArray(Field field, int version, boolean flexible, int length, ByteBuffer in,
@@ -147,21 +166,8 @@ public final class Codec {
             case INT32 -> in.getInt();
             case INT64 -> in.getLong();
             case UUID -> new UUID(in.getLong(), in.getLong());
-            case STRING, ARRAY -> throw new IllegalStateException(type.toString());
+            case STRING, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
         };
-    }
-
-    /** 7비트씩 낮은 자리부터, 맨 위 비트는 "다음 바이트 있음" */
-    static int readUnsignedVarint(ByteBuffer in) {
-        int value = 0;
-        for (int shift = 0; shift < 35; shift += 7) {
-            byte b = in.get();
-            value |= (b & 0x7f) << shift;
-            if (b >= 0) {
-                return value;
-            }
-        }
-        throw new InvalidRequestException("Varint is too long");
     }
 
     private static void writeStruct(String owner, List<Field> fields, int version, boolean flexible, Struct value,
@@ -215,6 +221,18 @@ public final class Codec {
             if (bytes != null) {
                 out.bytes(bytes);
             }
+        } else if (field.type() == Type.RECORDS) {
+            ByteBuffer records = (ByteBuffer) value;
+            if (compact) {
+                out.unsignedVarint(records == null ? 0 : records.remaining() + 1);
+            } else {
+                out.int32(records == null ? -1 : records.remaining());
+            }
+            if (records != null) {
+                out.bytes(records);
+            }
+        } else if (field.type() == Type.STRUCT) {
+            writeStruct(field.name(), field.children(), version, flexible, (Struct) value, out);
         } else if (field.type() == Type.ARRAY) {
             List<?> items = (List<?>) value;
             if (compact) {
@@ -247,7 +265,7 @@ public final class Codec {
                 out.int64(((UUID) value).getMostSignificantBits());
                 out.int64(((UUID) value).getLeastSignificantBits());
             }
-            case STRING, ARRAY -> throw new IllegalStateException(type.toString());
+            case STRING, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
         }
     }
 }

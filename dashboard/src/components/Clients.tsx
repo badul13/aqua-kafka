@@ -15,10 +15,11 @@ export const Clients = memo(function Clients({
 }: {
   talks: Talk[]
   colors: Map<string, string>
+  /** 고른 줄 */
   picked: number | null
   /** 커서가 있는 토픽 - 관련 없는 요청은 흐리게 */
   topic: string | null
-  onPick: (seq: number) => void
+  onPick: (line: number) => void
 }) {
   return talks.map((talk) => (
     <Client key={talk.id} talk={talk} colors={colors} picked={picked} topic={topic} onPick={onPick} />
@@ -36,7 +37,7 @@ function Client({
   colors: Map<string, string>
   picked: number | null
   topic: string | null
-  onPick: (seq: number) => void
+  onPick: (line: number) => void
 }) {
   const [open, setOpen] = useState(false)
   const hidden = open ? 0 : Math.max(0, talk.turns.length - SHOWN)
@@ -57,7 +58,7 @@ function Client({
           key={turn.key}
           turn={turn}
           colors={colors}
-          on={picked !== null && turn.seqs.includes(picked)}
+          on={picked !== null && turn.lines.includes(picked)}
           dim={topic !== null && !turn.last.all && !turn.last.topics.includes(topic)}
           onPick={onPick}
         />
@@ -78,17 +79,17 @@ function Row({
   colors: Map<string, string>
   on: boolean
   dim: boolean
-  onPick: (seq: number) => void
+  onPick: (line: number) => void
 }) {
-  const { last, seqs } = turn
+  const { last, times } = turn
   const name = last.topics.length === 1 ? last.topics[0] : null
   const color = name === null ? undefined : colors.get(name)
   return (
     <button
       type="button"
       className={'turn' + (on ? ' on' : '') + (dim ? ' dim' : '') + (last.refused ? ' refused' : '')}
-      data-seq={last.seq}
-      onClick={() => onPick(last.seq)}
+      data-line={last.line}
+      onClick={() => onPick(last.line)}
     >
       <span className="question">{last.question}</span>
       {name !== null && (
@@ -97,7 +98,7 @@ function Row({
           {name || '빈 이름'}
         </span>
       )}
-      {seqs.length > 1 && <span className="times">×{seqs.length}</span>}
+      {times > 1 && <span className="times">×{times.toLocaleString()}</span>}
       <span className="leader" />
       <span className="answer">{last.answer}</span>
     </button>

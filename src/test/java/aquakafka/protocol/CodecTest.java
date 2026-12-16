@@ -88,7 +88,7 @@ class CodecTest {
         for (int value : new int[] {0, 1, 127, 128, 300, 16_384, Integer.MAX_VALUE, -1}) {
             ByteWriter out = new ByteWriter();
             out.unsignedVarint(value);
-            assertEquals(value, Codec.readUnsignedVarint(ByteBuffer.wrap(out.toByteArray())));
+            assertEquals(value, Varints.readUnsigned(ByteBuffer.wrap(out.toByteArray())));
         }
     }
 

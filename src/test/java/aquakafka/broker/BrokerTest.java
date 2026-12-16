@@ -5,8 +5,14 @@ import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.storage.MetadataLog;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -25,11 +31,26 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 /** 기대값은 Kafka 4.3.0 에 같은 요청을 보내 확인한 응답 */
 class BrokerTest {
 
-    private final Topics topics = new Topics(1, 2);
-    private final Broker broker = broker(true);
+    @TempDir
+    private Path data;
+    private MetadataLog metadata;
+    private Topics topics;
+    private Broker broker;
+
+    @BeforeEach
+    void open() throws IOException {
+        metadata = MetadataLog.open(data);
+        topics = new Topics(1, 2, metadata);
+        broker = broker(true);
+    }
+
+    @AfterEach
+    void close() {
+        topics.close();
+    }
 
     private Broker broker(boolean autoCreate) {
-        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics);
+        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics, metadata);
     }
 
     private static Struct topic(String name, int partitions, int replicas) {
@@ -46,7 +67,7 @@ class BrokerTest {
 
     private List<Struct> create(boolean validateOnly, Struct... requested) {
         return broker.handle(new RequestHeader(Api.CREATE_TOPICS, 7, 1, ""), new Struct()
-                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly)).structs("Topics");
+                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly)).join().structs("Topics");
     }
 
     private void assertRejected(ErrorCode error, String message, Struct requested) {
@@ -62,7 +83,7 @@ class BrokerTest {
     private static Struct metadata(Broker broker, int version, boolean create, List<Struct> requested) {
         return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set("Topics", requested)
                 .set("AllowAutoTopicCreation", create).set("IncludeTopicAuthorizedOperations", false)
-                .set("IncludeClusterAuthorizedOperations", false));
+                .set("IncludeClusterAuthorizedOperations", false)).join();
     }
 
     private static List<String> names(Struct response) {
@@ -198,7 +219,7 @@ class BrokerTest {
 
     @Test
     void 모르는_ApiVersions_버전에는_자기_범위만() {
-        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null);
+        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null).join();
         assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16("ErrorCode"));
         assertEquals(1, response.structs("ApiKeys").size());
         assertEquals(18, response.structs("ApiKeys").getFirst().int16("ApiKey"));

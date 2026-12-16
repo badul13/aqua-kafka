@@ -1,11 +1,16 @@
 package aquakafka.broker;
 
+import static java.util.concurrent.CompletableFuture.completedFuture;
+
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.storage.MetadataLog;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -14,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
 /** 요청 본문 → 응답 본문 - 규칙은 KafkaApis·ControllerApis (4.3.0), 처리 스레드 여럿이 동시에 호출 */
@@ -35,10 +41,18 @@ public final class Broker {
 
     private final Config config;
     private final Topics topics;
+    private final MetadataLog metadata;
+    private final ProduceHandler produce;
+    private final FetchHandler fetch;
+    private final ListOffsetsHandler listOffsets;
 
-    public Broker(Config config, Topics topics) {
+    public Broker(Config config, Topics topics, MetadataLog metadata) {
         this.config = config;
         this.topics = topics;
+        this.metadata = metadata;
+        produce = new ProduceHandler(topics);
+        fetch = new FetchHandler(topics);
+        listOffsets = new ListOffsetsHandler(topics);
     }
 
     public Config config() {
@@ -49,13 +63,41 @@ public final class Broker {
         return topics;
     }
 
-    /** @param body 해석한 본문 - 모르는 버전의 ApiVersions 면 null */
-    public Struct handle(RequestHeader header, Struct body) {
+    /**
+     * @param body 해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @return 새 메시지를 기다리는 Fetch 만 나중에 끝남 - 처리 스레드를 붙잡지 않음
+     */
+    public CompletableFuture<Struct> handle(RequestHeader header, Struct body) {
         return switch (header.api()) {
-            case API_VERSIONS -> apiVersions(header, body);
-            case METADATA -> metadata(header.version(), body);
-            case CREATE_TOPICS -> createTopics(body);
+            case PRODUCE -> completedFuture(produce.handle(header, body));
+            case FETCH -> fetch.handle(body);
+            case LIST_OFFSETS -> completedFuture(listOffsets.handle(header.version(), body));
+            case METADATA -> completedFuture(metadata(header.version(), body));
+            case API_VERSIONS -> completedFuture(apiVersions(header, body));
+            case CREATE_TOPICS -> completedFuture(createTopics(body));
+            case INIT_PRODUCER_ID -> completedFuture(initProducerId(body));
         };
+    }
+
+    /** acks=0 인 Produce - 클라이언트가 응답을 기다리지 않음 */
+    public static boolean expectsResponse(RequestHeader header, Struct body) {
+        return header.api() != Api.PRODUCE || body.int16("Acks") != 0;
+    }
+
+    /** 트랜잭션 없음 - 중복 방지용 번호만 발급 */
+    private Struct initProducerId(Struct body) {
+        if (body.string("TransactionalId") != null) {
+            return new Struct().error(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED)
+                    .set("ProducerEpoch", (short) -1);
+        }
+        if (body.int64("ProducerId") == -1 != (body.int16("ProducerEpoch") == -1)) {
+            return new Struct().error(ErrorCode.INVALID_REQUEST).set("ProducerEpoch", (short) -1);
+        }
+        try {
+            return new Struct().error(ErrorCode.NONE).set("ProducerId", metadata.nextProducerId());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private Struct apiVersions(RequestHeader header, Struct body) {
@@ -75,7 +117,9 @@ public final class Broker {
     }
 
     private static Struct range(Api api) {
-        return new Struct().set("ApiKey", (short) api.key()).set("MinVersion", (short) api.minVersion())
+        // 실제로는 3부터 - 0 이 없으면 librdkafka 가 쓰기를 포기 (KAFKA-18659)
+        int minVersion = api == Api.PRODUCE ? 0 : api.minVersion();
+        return new Struct().set("ApiKey", (short) api.key()).set("MinVersion", (short) minVersion)
                 .set("MaxVersion", (short) api.maxVersion());
     }
 

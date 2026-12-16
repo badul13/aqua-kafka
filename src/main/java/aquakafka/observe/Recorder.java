@@ -1,5 +1,6 @@
 package aquakafka.observe;
 
+import aquakafka.protocol.Api;
 import aquakafka.protocol.ApiNames;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
@@ -9,7 +10,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * 최근 사건 보관 - 화면을 늦게 열어도 방금 지나간 요청이 보이게
@@ -33,12 +37,30 @@ public final class Recorder {
         add(new Event.Closed(nextSeq++, System.currentTimeMillis(), connection, reason));
     }
 
+    /** @param topicNames 토픽 번호 → 이름, 모르는 번호면 null */
     public synchronized void exchanged(int connection, long at, long nanos, RequestHeader header, Struct body,
-                                       Struct result, byte[] request, byte[] response) {
+                                       Struct result, byte[] request, byte[] response,
+                                       Function<UUID, String> topicNames) {
         exchanges++;
+        int emptyFetches = header.api() == Api.FETCH && Narration.nothingNew(result)
+                ? takeEmptyFetches(connection) + 1 : 0;
         add(new Event.Exchange(nextSeq++, at, connection, header.api().key(), header.api().label(), header.version(),
                 header.correlationId(), header.clientId(), nanos, cut(request), request.length, cut(response),
-                response.length, result.firstError(), null, Narration.of(header, body, result)));
+                response.length, result.firstError(), null, emptyFetches,
+                Narration.of(header, body, result, topicNames)));
+    }
+
+    /** 기다리는 소비자는 0.5초마다 반복 - 마지막 하나만 남겨 다른 요청이 밀려나지 않게 */
+    private int takeEmptyFetches(int connection) {
+        for (Iterator<Event> it = recent.descendingIterator(); it.hasNext(); ) {
+            if (it.next() instanceof Event.Exchange last && last.connection() == connection) {
+                if (last.emptyFetches() > 0) {
+                    it.remove();
+                }
+                return last.emptyFetches();
+            }
+        }
+        return 0;
     }
 
     /** 응답 없이 접속을 닫은 요청 - 종류·버전·번호는 어느 요청이든 자리가 같아 거기까지만 읽음 */
@@ -49,7 +71,7 @@ public final class Recorder {
         int key = readable ? in.getShort(4) : -1;
         add(new Event.Exchange(nextSeq++, at, connection, key, readable ? ApiNames.of(key) : "?",
                 readable ? in.getShort(6) : -1, readable ? in.getInt(8) : -1, "", 0, cut(request), request.length,
-                null, 0, 0, problem, Narration.rejected(key)));
+                null, 0, 0, problem, 0, Narration.rejected(key)));
     }
 
     private static byte[] cut(byte[] bytes) {

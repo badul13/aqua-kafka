@@ -5,10 +5,12 @@ import aquakafka.broker.Topics;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Event;
 import aquakafka.observe.Recorder;
+import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -23,6 +25,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,20 +37,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SocketServerTest {
 
     private final Recorder recorder = new Recorder();
-    private final Topics topics = new Topics(1, 1);
+    @TempDir
+    private Path data;
+    private Topics topics;
     private SocketServer server;
     private Broker broker;
 
     @BeforeEach
     void start() throws IOException {
+        MetadataLog metadata = MetadataLog.open(data);
+        topics = new Topics(1, 1, metadata);
         server = new SocketServer("127.0.0.1", 0, recorder);
-        broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics);
+        broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics, metadata);
         server.start(broker);
     }
 
     @AfterEach
     void stop() {
         server.close();
+        topics.close();
     }
 
     private Socket connect() throws IOException {
@@ -157,6 +167,27 @@ class SocketServerTest {
                 }
             }
             assertTrue(writer.isAlive() && reader.isAlive());
+        }
+    }
+
+    @Test
+    void 새_메시지를_기다리는_접속이_처리_스레드보다_많아도_다른_접속은_정상() throws IOException {
+        topics.create("t", 1);
+        // Fetch v4 - 60초, 최소 1바이트, t 의 파티션 0 을 처음부터
+        byte[] wait = HexFormat.of().parseHex("ffffffff" + "0000ea60" + "00000001" + "00100000" + "00"
+                + "00000001" + "000174" + "00000001" + "00000000" + "0000000000000000" + "00100000");
+        List<Socket> waiting = new ArrayList<>();
+        try (Socket other = connect()) {
+            for (int i = 0; i < 20; i++) {
+                waiting.add(connect());
+                waiting.getLast().getOutputStream().write(frame(1, 4, i, wait));
+            }
+            other.getOutputStream().write(frame(18, 0, 5));
+            assertEquals(5, readCorrelationId(new DataInputStream(other.getInputStream())));
+        } finally {
+            for (Socket socket : waiting) {
+                socket.close();
+            }
         }
     }
 

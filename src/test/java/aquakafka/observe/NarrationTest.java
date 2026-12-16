@@ -6,8 +6,14 @@ import aquakafka.protocol.Api;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.storage.MetadataLog;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -15,12 +21,26 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class NarrationTest {
 
-    private final Broker broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false),
-            new Topics(1, 1));
+    @TempDir
+    private Path data;
+    private Topics topics;
+    private Broker broker;
+
+    @BeforeEach
+    void open() throws IOException {
+        MetadataLog metadata = MetadataLog.open(data);
+        topics = new Topics(1, 1, metadata);
+        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata);
+    }
+
+    @AfterEach
+    void close() {
+        topics.close();
+    }
 
     private Narration tell(Api api, int version, Struct request) {
         RequestHeader header = new RequestHeader(api, version, 1, "");
-        return Narration.of(header, request, broker.handle(header, request));
+        return Narration.of(header, request, broker.handle(header, request).join(), topics::nameOf);
     }
 
     private Narration create(boolean check, String... names) {
@@ -60,11 +80,11 @@ class NarrationTest {
 
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "3가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "7가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));
-        assertEquals(new Narration("Produce 요청", "처리 불가 · 접속 종료", List.of(), false, true), Narration.rejected(0));
+        assertEquals(new Narration("JoinGroup 요청", "처리 불가 · 접속 종료", List.of(), false, true), Narration.rejected(11));
         assertEquals("알 수 없는 요청", Narration.rejected(-1).question());
     }
 }

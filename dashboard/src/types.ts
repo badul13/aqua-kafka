@@ -22,6 +22,8 @@ export interface Partition {
   epoch: number
   replicas: number[]
   isr: number[]
+  /** 다음 메시지가 받을 번호 - 지금은 지우는 일이 없어 메시지 수와 같음 */
+  endOffset: number
 }
 
 export interface Topic {
@@ -76,6 +78,8 @@ export interface Exchange extends Base {
   error: string | null
   /** 응답 없이 접속을 닫은 이유 */
   problem: string | null
+  /** 새 메시지 없이 끝난 Fetch 가 이 접속에서 몇 번째 이어졌는지 - 아니면 0 */
+  emptyFetches: number
   /** 읽히는 말로 옮긴 요청과 응답 */
   question: string
   answer: string
@@ -86,7 +90,15 @@ export interface Exchange extends Base {
   refused: boolean
 }
 
+/** 화면 목록의 한 줄 */
+export interface Entry extends Exchange {
+  /** 이어진 빈 Fetch 는 처음 것의 순번 - 내용이 새 것으로 바뀌어도 같은 줄 */
+  line: number
+}
+
 export type ServerEvent = Opened | Closed | Exchange
+
+export type Item = Opened | Closed | Entry
 
 export interface WireField {
   depth: number

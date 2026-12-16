@@ -64,7 +64,7 @@ final class Processor implements Runnable {
         selector.wakeup();
     }
 
-    /** @param response null 이면 응답 없이 접속 종료 */
+    /** @param response 빈 배열이면 응답 없이 다음 요청으로, null 이면 응답 없이 접속 종료 */
     void respond(Connection connection, byte[] response) {
         responses.add(new Response(connection, response));
         selector.wakeup();

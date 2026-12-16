@@ -4,8 +4,9 @@ import { Clients } from './components/Clients'
 import { Inside } from './components/Inside'
 import { Links } from './components/Links'
 import { Topics } from './components/Topics'
+import { messageCount } from './format'
 import { toTalks } from './talks'
-import type { Connection, Exchange, ServerEvent, Topic } from './types'
+import type { Connection, Entry, Item, Topic } from './types'
 import { useStream } from './useStream'
 import { useThrottled } from './useThrottled'
 
@@ -18,9 +19,14 @@ const NO_TOPICS: Topic[] = []
 const NO_CONNECTIONS: Connection[] = []
 
 interface Seen {
-  events: ServerEvent[]
+  events: Item[]
   connections: Connection[]
   startedAt: number | undefined
+}
+
+/** 새 메시지를 기다리다 끝난 요청 - 0.5초마다 반복되어 새 소식으로 치지 않음 */
+function isEmptyFetch(event: Item): boolean {
+  return event.type === 'exchange' && event.emptyFetches > 0
 }
 
 /** 왼쪽 클라이언트 → 가운데 브로커 안쪽 → 오른쪽 토픽 */
@@ -32,6 +38,7 @@ export default function App() {
   const topics = useMemo(() => inOrder(state?.topics ?? NO_TOPICS), [state?.topics])
   const colors = useMemo(() => lineColors(topics), [topics])
   const partitions = topics.reduce((sum, topic) => sum + topic.partitions.length, 0)
+  const messages = topics.reduce((sum, topic) => sum + messageCount(topic), 0)
 
   /** 커서가 목록이나 브로커 안쪽에 있는 동안 고정 - 읽거나 누르려는 자리가 새 요청에 밀리지 않게 */
   const [held, setHeld] = useState<Seen | null>(null)
@@ -42,21 +49,22 @@ export default function App() {
   // 브로커가 재시작하면 순번도 처음부터 - 예전 고정은 무효
   const seen: Seen = held?.startedAt === startedAt && held ? held : { events, connections, startedAt }
   const talks = useMemo(() => toTalks(seen.events, seen.connections), [seen.events, seen.connections])
-  const waiting = (events[events.length - 1]?.seq ?? 0) - (seen.events[seen.events.length - 1]?.seq ?? 0)
+  const lastSeen = seen.events[seen.events.length - 1]?.seq ?? 0
+  const waiting = events.filter((event) => event.seq > lastSeen && !isEmptyFetch(event)).length
 
   /** 고른 요청 - null 이면 최신을 따라감 */
-  const [choice, setChoice] = useState<{ exchange: Exchange; startedAt: number | undefined } | null>(null)
+  const [choice, setChoice] = useState<{ exchange: Entry; startedAt: number | undefined } | null>(null)
   const chosen = choice && choice.startedAt === startedAt ? choice.exchange : null
   const latest = useMemo(
-    () => seen.events.findLast((event): event is Exchange => event.type === 'exchange') ?? null,
+    () => seen.events.findLast((event): event is Entry => event.type === 'exchange' && !isEmptyFetch(event)) ?? null,
     [seen.events],
   )
   const followed = useThrottled(latest, FOLLOW_MS)
   const shown = chosen ?? (latest && followed)
 
   const pick = useCallback(
-    (seq: number) => {
-      const exchange = events.find((event): event is Exchange => event.type === 'exchange' && event.seq === seq)
+    (line: number) => {
+      const exchange = events.find((event): event is Entry => event.type === 'exchange' && event.line === line)
       if (exchange) setChoice({ exchange, startedAt })
     },
     [events, startedAt, setChoice],
@@ -78,7 +86,7 @@ export default function App() {
         const rows = [...document.querySelectorAll<HTMLElement>('.turn')]
         const now = rows.findIndex((row) => row.classList.contains('on'))
         const next = rows[now + (event.key === 'ArrowUp' ? -1 : 1)]
-        if (next) pick(Number(next.dataset.seq))
+        if (next) pick(Number(next.dataset.line))
       } else {
         return
       }
@@ -118,7 +126,8 @@ export default function App() {
         <div className="head topics-head">
           <h2>토픽</h2>
           <span className="note">
-            토픽 {topics.length.toLocaleString()} · 파티션 {partitions.toLocaleString()} · 메시지 0
+            토픽 {topics.length.toLocaleString()} · 파티션 {partitions.toLocaleString()} · 메시지{' '}
+            {messages.toLocaleString()}
           </span>
         </div>
       </header>
@@ -128,7 +137,7 @@ export default function App() {
           <Clients
             talks={talks}
             colors={colors}
-            picked={shown?.seq ?? null}
+            picked={shown?.line ?? null}
             topic={related ? hovered : null}
             onPick={pick}
           />

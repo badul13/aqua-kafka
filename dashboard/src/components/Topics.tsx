@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { clockTime } from '../format'
+import { clockTime, messageCount } from '../format'
 import type { Topic } from '../types'
 
 /** 토픽마다 먼저 보이는 파티션 수 */
@@ -44,7 +44,9 @@ function TopicView({
         <span className="topic-name" title={topic.name}>
           {topic.name}
         </span>
-        <span className="note">파티션 {topic.partitions.length.toLocaleString()}</span>
+        <span className="note">
+          파티션 {topic.partitions.length.toLocaleString()} · 메시지 {messageCount(topic).toLocaleString()}
+        </span>
         <time>{clockTime(topic.createdAt).slice(0, 8)}</time>
       </h3>
       <ol>
@@ -52,6 +54,7 @@ function TopicView({
           <li key={partition.index}>
             <span className="index">{partition.index}</span>
             <span className="log" />
+            <span className="count">{partition.endOffset.toLocaleString()}</span>
           </li>
         ))}
       </ol>

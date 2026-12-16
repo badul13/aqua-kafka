@@ -1,5 +1,6 @@
 package aquakafka.protocol;
 
+import java.nio.ByteBuffer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,7 @@ public final class Struct {
         return set("ErrorCode", error.code());
     }
 
-    boolean has(String name) {
+    public boolean has(String name) {
         return values.containsKey(name);
     }
 
@@ -45,6 +46,19 @@ public final class Struct {
 
     public int int32(String name) {
         return (Integer) values.get(name);
+    }
+
+    public long int64(String name) {
+        return (Long) values.get(name);
+    }
+
+    public int int8(String name) {
+        return (Byte) values.get(name);
+    }
+
+    /** 레코드 배치들의 바이트 - 요청 버퍼를 그대로 가리킴 */
+    public ByteBuffer records(String name) {
+        return (ByteBuffer) values.get(name);
     }
 
     public UUID uuid(String name) {

@@ -3,8 +3,11 @@ package aquakafka;
 import aquakafka.broker.Broker;
 import aquakafka.broker.Topic;
 import aquakafka.broker.Topics;
-import aquakafka.protocol.Uuids;
+import aquakafka.storage.MetadataLog;
 
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +28,7 @@ final class Options {
     /** 안 정하면 bind 주소 그대로 */
     String advertisedHost;
     int nodeId = 1;
+    Path logDir = Path.of("data");
     int numPartitions = 1;
     boolean autoCreateTopics = true;
     int dashboardPort = 8080;
@@ -47,6 +51,7 @@ final class Options {
                 case "--bind" -> options.bind = value(name, words);
                 case "--advertised-host" -> options.advertisedHost = value(name, words);
                 case "--node-id" -> options.nodeId = number(name, value(name, words), 0, Integer.MAX_VALUE);
+                case "--log-dir" -> options.logDir = path(name, value(name, words));
                 case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
                 case "--auto-create-topics-enable" -> options.autoCreateTopics = bool(name, value(name, words));
                 case "--topic" -> options.topic(value(name, words));
@@ -74,22 +79,28 @@ final class Options {
         }
     }
 
-    /** @throws Invalid --topic 이름이 규칙 위반 */
-    Topics createTopics() {
-        Topics created = new Topics(nodeId, numPartitions);
+    /**
+     * 저장된 토픽에 --topic 을 더함 - 이미 있는 토픽은 그대로
+     *
+     * @throws Invalid --topic 이름이 규칙 위반
+     */
+    Topics openTopics(MetadataLog metadata) throws IOException {
+        Topics opened = new Topics(nodeId, numPartitions, metadata);
         topics.forEach((name, partitions) -> {
             try {
-                created.create(name, partitions);
+                if (!opened.contains(name)) {
+                    opened.create(name, partitions);
+                }
             } catch (Topic.Rejected e) {
                 throw new Invalid("--topic " + name + ": " + e.getMessage());
             }
         });
-        return created;
+        return opened;
     }
 
     /** @param port 실제로 열린 포트 - --port 0 이면 OS 가 고른 번호 */
-    Broker.Config brokerConfig(int port) {
-        return new Broker.Config(nodeId, Uuids.text(Uuids.random()), advertisedHost, port, autoCreateTopics);
+    Broker.Config brokerConfig(String clusterId, int port) {
+        return new Broker.Config(nodeId, clusterId, advertisedHost, port, autoCreateTopics);
     }
 
     private static String value(String name, Iterator<String> words) {
@@ -109,6 +120,14 @@ final class Options {
             // 아래에서 같은 문구로
         }
         throw new Invalid(name + " 범위 " + min + "~" + max + ": " + text);
+    }
+
+    private static Path path(String name, String text) {
+        try {
+            return Path.of(text);
+        } catch (InvalidPathException e) {
+            throw new Invalid(name + " 경로 오류: " + text);
+        }
     }
 
     private static boolean bool(String name, String text) {

@@ -9,6 +9,9 @@ import java.util.concurrent.BlockingQueue;
 /** 처리 스레드 - 대기열에서 요청을 꺼내 처리하고 응답은 받은 통신 스레드로 (KafkaRequestHandler) */
 final class RequestHandler implements Runnable {
 
+    /** 보낼 것 없이 다음 요청 읽기로 */
+    private static final byte[] NO_RESPONSE = {};
+
     private final BlockingQueue<Request> requests;
     private final Broker broker;
     private final Recorder recorder;
@@ -32,15 +35,31 @@ final class RequestHandler implements Runnable {
 
     private void handle(Request request) {
         try {
-            Struct result = broker.handle(request.header(), request.body());
-            byte[] response = request.header().response(result);
-            // 보내기 전에 기록 - 응답을 받은 클라이언트의 접속 종료보다 앞 순번
-            recorder.exchanged(request.connection().id, request.receivedAt(), System.nanoTime() - request.started(),
-                    request.header(), request.body(), result, request.frame(), response);
-            request.processor().respond(request.connection(), response);
+            broker.handle(request.header(), request.body())
+                    .thenAccept(result -> respond(request, result))
+                    .exceptionally(e -> {
+                        fail(request, e);
+                        return null;
+                    });
         } catch (RuntimeException | OutOfMemoryError e) {
-            System.err.println("[aqua-kafka] 요청 처리 실패: " + e);
-            request.processor().respond(request.connection(), null);
+            fail(request, e);
         }
+    }
+
+    /** 보류했던 응답이면 새 메시지를 저장한 스레드나 시간 초과 스레드에서 */
+    private void respond(Request request, Struct result) {
+        boolean expected = Broker.expectsResponse(request.header(), request.body());
+        byte[] response = expected ? request.header().response(result) : NO_RESPONSE;
+        // 보내기 전에 기록 - 응답을 받은 클라이언트의 접속 종료보다 앞 순번
+        recorder.exchanged(request.connection().id, request.receivedAt(), System.nanoTime() - request.started(),
+                request.header(), request.body(), result, request.frame(), response, broker.topics()::nameOf);
+        // 응답을 안 기다리는 클라이언트에게 실패를 알리는 방법은 접속 종료뿐
+        boolean silentFailure = !expected && result.firstError() != 0;
+        request.processor().respond(request.connection(), silentFailure ? null : response);
+    }
+
+    private static void fail(Request request, Throwable e) {
+        System.err.println("[aqua-kafka] 요청 처리 실패: " + e);
+        request.processor().respond(request.connection(), null);
     }
 }

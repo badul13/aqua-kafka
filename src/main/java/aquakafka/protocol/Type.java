@@ -11,6 +11,8 @@ public enum Type {
     INT64("int64"),
     UUID("uuid"),
     STRING("string"),
+    RECORDS("records"),
+    STRUCT("struct"),
     ARRAY("array");
 
     private final String label;
@@ -23,7 +25,7 @@ public enum Type {
         return label;
     }
 
-    /** 정의에 default 가 없을 때의 값 - 배열은 Struct 쪽에서 빈 목록 */
+    /** 정의에 default 가 없을 때의 값 */
     Object zero() {
         return switch (this) {
             case BOOL -> false;
@@ -33,6 +35,7 @@ public enum Type {
             case INT64 -> 0L;
             case UUID -> Uuids.ZERO;
             case STRING -> "";
+            case RECORDS, STRUCT -> null;
             case ARRAY -> List.of();
         };
     }

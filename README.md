@@ -13,10 +13,12 @@ Kafka 브로커를 Java로 직접 구현해 **클라이언트와 브로커가 �
 ## 현재 상태
 
 - `kcat`, `kafka-topics.sh` 같은 Kafka 클라이언트가 그대로 접속
-- 토픽 조회·생성·자동 생성 (`ApiVersions` `Metadata` `CreateTopics`)
+- 토픽 조회·생성·자동 생성
+- 메시지 쓰기·읽기, 새 메시지가 올 때까지 기다리는 읽기, 재전송된 중복 걸러내기
+- 메시지는 Kafka 와 같은 형식의 파일로 저장, 재시작해도 그대로
 - Kafka 4.3.0 기준, 같은 요청을 양쪽에 보내 응답을 대조하며 진행
 - 스레드 구조는 Kafka 와 같은 접속 수락 · 통신 · 요청 처리 분리
-- 토픽은 메모리에만 보관, 재시작하면 사라짐
+- 컨슈머 그룹은 아직 - 읽을 때 파티션을 직접 지정
 
 ## 빌드 / 실행
 
@@ -38,9 +40,11 @@ Java 21 이상, 대시보드 빌드에는 Node 필요
 ```bash
 kcat -b localhost:9092 -L
 kafka-topics.sh --bootstrap-server localhost:9092 --create --topic invoices --partitions 4
+kafka-console-producer.sh --bootstrap-server localhost:9092 --topic invoices
+kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic invoices --partition 0 --offset earliest
 ```
 
-옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--node-id` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
+옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--node-id` `--log-dir` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
 
 ## 라이선스
 

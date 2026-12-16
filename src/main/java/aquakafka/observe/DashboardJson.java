@@ -79,6 +79,7 @@ final class DashboardJson {
             Json.field(out, "index", partition.index());
             Json.field(out, "leader", partition.leader());
             Json.field(out, "epoch", partition.leaderEpoch());
+            Json.field(out, "endOffset", partition.log().endOffset());
             Json.name(out, "replicas");
             out.append(partition.replicas());
             Json.name(out, "isr");
@@ -124,6 +125,7 @@ final class DashboardJson {
         Json.field(out, "responseSize", exchange.responseSize());
         Json.field(out, "error", errorName(exchange.error()));
         Json.field(out, "problem", exchange.problem());
+        Json.field(out, "emptyFetches", exchange.emptyFetches());
         Json.field(out, "question", exchange.narration().question());
         Json.field(out, "answer", exchange.narration().answer());
         Json.name(out, "topics");
@@ -152,7 +154,7 @@ final class DashboardJson {
         Json.name(out, "request");
         message(out, exchange.request(), exchange.requestSize(), Dissection.request(exchange.request()));
         Json.name(out, "response");
-        if (exchange.response() == null) {
+        if (exchange.responseSize() == 0) {
             out.append("null");
         } else {
             message(out, exchange.response(), exchange.responseSize(),

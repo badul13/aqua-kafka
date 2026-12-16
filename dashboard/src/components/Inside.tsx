@@ -32,7 +32,7 @@ export function Inside({
           <Fact name="처리 시간" value={exchange.problem ? '—' : duration(exchange.nanos)} />
           <Fact
             name="크기"
-            value={bytes(exchange.requestSize) + ' → ' + (exchange.problem ? '—' : bytes(exchange.responseSize))}
+            value={bytes(exchange.requestSize) + ' → ' + (exchange.responseSize === 0 ? '—' : bytes(exchange.responseSize))}
           />
         </dl>
         {following ? (
@@ -51,6 +51,7 @@ export function Inside({
             {wire.response && (
               <Message key={'s' + wire.seq} title="보낸 응답" message={wire.response} apis={apis} />
             )}
+            {!wire.response && !exchange.problem && <p className="none">응답 없음 · 클라이언트가 기다리지 않는 요청</p>}
           </>
         )}
       </div>

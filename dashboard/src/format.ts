@@ -1,3 +1,5 @@
+import type { Topic } from './types'
+
 // 서버는 ns, ms, byte 숫자 그대로 - 표시 단위 결정은 여기서만
 
 export function clockTime(epochMillis: number): string {
@@ -19,4 +21,8 @@ export function bytes(value: number): string {
   if (value < 1024) return value + 'B'
   if (value < 1024 * 1024) return (value / 1024).toFixed(1) + 'KB'
   return (value / (1024 * 1024)).toFixed(1) + 'MB'
+}
+
+export function messageCount(topic: Topic): number {
+  return topic.partitions.reduce((sum, partition) => sum + partition.endOffset, 0)
 }

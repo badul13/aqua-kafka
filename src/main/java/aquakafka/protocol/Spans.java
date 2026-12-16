@@ -1,5 +1,6 @@
 package aquakafka.protocol;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -21,6 +22,10 @@ public class Spans {
 
         @Override
         void close(int index, int end, int prefix, Object value) {
+        }
+
+        @Override
+        void records(ByteBuffer in, int end) {
         }
     };
 
@@ -55,9 +60,26 @@ public class Spans {
         spans.set(index, new Span(open.depth(), open.name(), open.type(), open.start(), end, prefix, show(value)));
     }
 
+    /** index 부터 열린 채 남은 필드 모두 닫기 - 값 없이 */
+    void abandon(int index, int end) {
+        depth = spans.get(index).depth() + 1;
+        for (int i = index + 1; i < spans.size(); i++) {
+            Span span = spans.get(i);
+            if (span.end() < 0) {
+                spans.set(i, new Span(span.depth(), span.name(), span.type(), span.start(), end, 0, null));
+            }
+        }
+    }
+
+    /** 레코드 배치 안쪽까지 - 위치를 end 까지 옮기지는 않음 */
+    void records(ByteBuffer in, int end) {
+        RecordSpans.read(in, end, this);
+    }
+
     private static String show(Object value) {
         return switch (value) {
             case null -> null;
+            case ByteBuffer records -> records.remaining() + " bytes";
             case Struct struct -> null;
             case List<?> list -> Integer.toString(list.size());
             case UUID uuid -> Uuids.text(uuid);

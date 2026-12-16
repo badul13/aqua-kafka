@@ -5,6 +5,7 @@ import aquakafka.broker.Topics;
 import aquakafka.network.SocketServer;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Recorder;
+import aquakafka.storage.MetadataLog;
 
 import java.io.IOException;
 
@@ -20,6 +21,7 @@ public final class Main {
               --num-partitions <수>      개수를 정하지 않은 토픽의 파티션 수 (기본 1)
               --auto-create-topics-enable true|false  없는 토픽을 물으면 자동 생성 (기본 true)
               --node-id <번호>           브로커 번호 (기본 1)
+              --log-dir <폴더>           토픽과 메시지를 저장할 폴더 (기본 data)
               --dashboard-port <번호>    대시보드 포트 (기본 8080)
               --dashboard-bind <주소>    대시보드 리슨 주소 (기본 127.0.0.1)
               --no-dashboard             대시보드 없이 실행
@@ -28,16 +30,27 @@ public final class Main {
 
     public static void main(String[] args) {
         Options options;
-        Topics topics;
         try {
             options = Options.parse(args);
-            topics = options.createTopics();
         } catch (Options.Invalid e) {
             fail(e.getMessage());
             return;
         }
         if (options.help) {
             System.out.print(USAGE);
+            return;
+        }
+
+        MetadataLog metadata;
+        Topics topics;
+        try {
+            metadata = MetadataLog.open(options.logDir);
+            topics = options.openTopics(metadata);
+        } catch (Options.Invalid e) {
+            fail(e.getMessage());
+            return;
+        } catch (IOException | RuntimeException e) {
+            fail("데이터 폴더 " + options.logDir.toAbsolutePath() + " 열기 실패: " + e.getMessage());
             return;
         }
 
@@ -49,7 +62,7 @@ public final class Main {
             fail(options.bind + ":" + options.port + " 열기 실패: " + e.getMessage());
             return;
         }
-        Broker broker = new Broker(options.brokerConfig(sockets.port()), topics);
+        Broker broker = new Broker(options.brokerConfig(metadata.clusterId(), sockets.port()), topics, metadata);
         sockets.start(broker);
         System.out.printf("[aqua-kafka] 브로커 %d · %s:%d · 클라이언트에게 알리는 주소 %s:%d%n", options.nodeId,
                 options.bind, sockets.port(), options.advertisedHost, sockets.port());
@@ -62,6 +75,7 @@ public final class Main {
                 dashboard.close();
             }
             sockets.close();
+            topics.close();
         }));
     }
 

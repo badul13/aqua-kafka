@@ -3,9 +3,11 @@
 사용법: compare.py <Kafka 포트> <aqua-kafka 포트>
 
 messages/ - Kafka 4.3.0 의 공식 메시지 정의 (clients/src/main/resources/common/message)
-비교 제외 - 토픽 번호·클러스터 번호·포트 값, ApiVersions 의 지원·기능 목록, CreateTopics 의 설정 목록
+비교 제외 - null 레코드 쓰기(Kafka 4.3.0 은 응답 없이 멈춤), v7 전의 없는 압축 번호(시작 오프셋 값만 다름),
+            토픽 번호·클러스터 번호·프로듀서 번호·포트 값, ApiVersions 의 지원·기능 목록, CreateTopics 의 설정 목록
 다른 응답이 있으면 종료 코드 1
 """
+import gzip
 import json
 import pathlib
 import re
@@ -26,7 +28,9 @@ def load(name):
 
 
 SCHEMA = {n: load(n) for n in ['MetadataRequest', 'MetadataResponse', 'ApiVersionsRequest', 'ApiVersionsResponse',
-                               'CreateTopicsRequest', 'CreateTopicsResponse']}
+                               'CreateTopicsRequest', 'CreateTopicsResponse', 'ProduceRequest', 'ProduceResponse',
+                               'FetchRequest', 'FetchResponse', 'ListOffsetsRequest', 'ListOffsetsResponse',
+                               'InitProducerIdRequest', 'InitProducerIdResponse']}
 
 
 def inside(rng, v):
@@ -61,6 +65,10 @@ def enc_scalar(t, x, flex):
         if flex:
             return uv(0) if b is None else uv(len(b) + 1) + b
         return struct.pack('>h', -1) if b is None else struct.pack('>h', len(b)) + b
+    if t == 'records':
+        if flex:
+            return uv(0) if x is None else uv(len(x) + 1) + x
+        return struct.pack('>i', -1) if x is None else struct.pack('>i', len(x)) + x
     raise Exception(t)
 
 
@@ -76,6 +84,8 @@ def encode(fields, v, flex, d, tags=b'\0'):
         default = [] if t.startswith('[]') else DEFAULT.get(t, 0)
         if f.get('default') in ('true', 'false'):
             default = f['default'] == 'true'
+        elif 'default' in f:
+            default = None if f['default'] == 'null' else f['default'] if t == 'string' else int(str(f['default']), 0)
         x = d.get(f['name'], default)
         if t.startswith('[]'):
             if x is None:
@@ -115,13 +125,16 @@ class Reader:
             return self.take(1)[0] != 0
         if t == 'uuid':
             return self.take(16)
+        if t == 'records':
+            n = self.uv() - 1 if flex else self.scalar('int32', flex)
+            return None if n < 0 else self.take(n)
         n = self.uv() - 1 if flex else self.scalar('int16', flex)
         return None if n < 0 else self.take(n).decode()
 
     def value(self, f, v, flex):
         t = f['type']
         if not t.startswith('[]'):
-            return self.scalar(t, flex)
+            return self.struct(f['fields'], v, flex) if 'fields' in f else self.scalar(t, flex)
         n = self.uv() - 1 if flex else self.scalar('int32', flex)
         if n < 0:
             return None
@@ -169,7 +182,8 @@ def talk(port, data, wait=5):
         s.close()
 
 
-KEYS = {'Metadata': 3, 'ApiVersions': 18, 'CreateTopics': 19}
+KEYS = {'Produce': 0, 'Fetch': 1, 'ListOffsets': 2, 'Metadata': 3, 'ApiVersions': 18, 'CreateTopics': 19,
+        'InitProducerId': 22}
 
 
 def call(port, api, v, d):
@@ -196,11 +210,17 @@ def mask(x, key=None):
         if key == 'Topics' and x and 'Partitions' in x[0] and len(x) > 5:
             x = [t for t in x if run in t['Name']]
         items = [mask(i) for i in x]
-        if key == 'Topics' and items and 'Partitions' in items[0]:
+        if key == 'Topics' and items and 'ErrorCode' in items[0] and 'Partitions' in items[0]:
             items.sort(key=lambda t: (t['Name'] or '', t['ErrorCode']))
         return items
     if key == 'TopicId':
         return 'zero' if x == ZERO else 'id'
+    if key == 'ProducerId' and x >= 0:
+        return 'n'
+    if key == 'BatchIndexErrorMessage' and x:
+        return re.sub(r'\[-?\d+, \d+\]', '[범위]', x)
+    if isinstance(x, bytes):
+        return x.hex()
     if key in ('ClusterId', 'Port') and x not in (None, 0):
         return key + ':' + (str(len(x)) if isinstance(x, str) else 'n')
     return x
@@ -302,6 +322,231 @@ for v in range(0, 14):
             check(f'Metadata v{v} {label}', *r)
         both('번호·이름 모두 없음', 'Metadata', v, dict(Topics=[dict(Name=None)]))
 
+# 레코드 배치 - magic 2
+CRC_TABLE = []
+for n in range(256):
+    for _ in range(8):
+        n = n >> 1 ^ (0x82F63B78 if n & 1 else 0)
+    CRC_TABLE.append(n)
+
+
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc = crc >> 8 ^ CRC_TABLE[(crc ^ b) & 255]
+    return crc ^ 0xFFFFFFFF
+
+
+def zz(n):
+    return uv(n << 1 ^ n >> 63 if n >= 0 else (-n << 1) - 1)
+
+
+def blob(b):
+    return zz(-1) if b is None else zz(len(b)) + b
+
+
+def record(i, ts=0, key=None, value=b'v', headers=()):
+    body = b'\0' + zz(ts) + zz(i) + blob(key) + blob(value) + zz(len(headers))
+    body += b''.join(blob(k) + blob(x) for k, x in headers)
+    return zz(len(body)) + body
+
+
+NOW = int(time.time() * 1000)
+
+
+def batch(records=None, n=1, base=0, magic=2, attr=0, ts=NOW, max_ts=None, pid=-1, epoch=-1, seq=-1, count=None,
+          last=None, crc=None, size=None, pack=lambda b: b):
+    records = [record(i, i) for i in range(n)] if records is None else records
+    tail = struct.pack('>hiqqqhii', attr, len(records) - 1 if last is None else last, ts,
+                       ts + len(records) - 1 if max_ts is None else max_ts, pid, epoch, seq,
+                       len(records) if count is None else count) + pack(b''.join(records))
+    out = struct.pack('>ibI', -1, magic, crc32c(tail) if crc is None else crc) + tail
+    return struct.pack('>qi', base, len(out) if size is None else size) + out
+
+
+def ids(name):
+    return {p: call(p, 'Metadata', 12, dict(Topics=[dict(Name=name)]))['Topics'][0]['TopicId'] for p in (REAL, OURS)}
+
+
+def create(name, partitions=1):
+    for port in (REAL, OURS):
+        call(port, 'CreateTopics', 7, dict(Topics=[dict(Name=name, NumPartitions=partitions, ReplicationFactor=1)],
+                                           timeoutMs=10000))
+    time.sleep(0.5)
+    return ids(name)
+
+
+def each(label, api, v, make):
+    """토픽 번호처럼 브로커마다 다른 값이 들어가는 요청"""
+    a, b = call(REAL, api, v, make(REAL)), call(OURS, api, v, make(OURS))
+    check(f'{api} v{v} {label}', *[mask(ordered(x)) for x in (a, b)])
+    return a, b
+
+
+def ordered(response):
+    """파티션 순서 - Kafka 는 해시 순서라 비교 전에 정렬"""
+    if isinstance(response, dict):
+        for topics in ('Topics', 'Responses'):
+            for topic in response.get(topics) or []:
+                for partitions in ('Partitions', 'PartitionResponses'):
+                    if partitions in topic:
+                        topic[partitions].sort(key=lambda p: p.get('PartitionIndex', p.get('Index')))
+    return response
+
+
+def produce(label, v, name, topic_ids, *parts, acks=1, **k):
+    data = [dict(Index=i, Records=r) for i, r in parts]
+    return each(label, 'Produce', v, lambda p: dict(Acks=acks, TimeoutMs=5000, TopicData=[
+        dict(Name=name, TopicId=topic_ids[p], PartitionData=data)], **k))
+
+
+def fetch(label, v, name, topic_ids, *parts, wait=0, min_bytes=1, max_bytes=1 << 20, **k):
+    data = [dict(Partition=i, FetchOffset=o, PartitionMaxBytes=m, **x) for i, o, m, x in parts]
+    return each(label, 'Fetch', v, lambda p: dict(MaxWaitMs=wait, MinBytes=min_bytes, MaxBytes=max_bytes, Topics=[
+        dict(Topic=name, TopicId=topic_ids[p], Partitions=data)], **k))
+
+
+def offsets(label, v, name, *parts, **k):
+    data = [dict(PartitionIndex=i, Timestamp=ts, **x) for i, ts, x in parts]
+    return each(label, 'ListOffsets', v, lambda p: dict(ReplicaId=-1, Topics=[dict(Name=name, Partitions=data)], **k))
+
+
+NOWHERE = {REAL: uuid.uuid4().bytes, OURS: uuid.uuid4().bytes}
+BIG = [record(i, i, value=b'x' * 500) for i in range(4)]
+
+for v in range(3, 14):
+    name = T(f'produce{v}')
+    tid = create(name, 3)
+    send = lambda label, *parts, **k: produce(label, v, name, tid, *parts, **k)
+    send('한 건', (0, batch()))
+    send('세 건', (0, batch(n=3)))
+    send('키·헤더·빈 값', (0, batch([record(0, 0, b'k', None, [(b'h', b'1'), (b'n', None)])])))
+    send('acks -1', (0, batch()), acks=-1)
+    send('acks 2', (0, batch()), acks=2)
+    send('파티션 셋', (0, batch()), (1, batch(n=2)), (2, batch()))
+    send('없는 파티션 섞임', (0, batch()), (9, batch()), (-1, batch()))
+    produce('없는 토픽', v, T('none'), NOWHERE, (0, batch()))
+    send('gzip', (0, batch(n=5, attr=1, pack=gzip.compress)))
+    send('깨진 gzip', (0, batch(n=5, attr=1, pack=lambda b: b'zzzz' + b)))
+    send('잘린 gzip', (0, batch(n=5, attr=1, pack=lambda b: gzip.compress(b)[:-12])))
+    for codec, code in [('snappy', 2), ('lz4', 3), ('zstd', 4)]:
+        if codec == 'zstd' and v < 7:
+            send(codec + ' 옛 버전', (0, batch(attr=code)))
+    send('빈 레코드', (0, b''))
+    send('배치 둘', (0, batch() + batch()))
+    send('뒤에 남는 몇 바이트', (0, batch() + b'zz'))
+    send('magic 1', (0, batch(magic=1)))
+    send('magic 3', (0, batch(magic=3)))
+    send('crc 틀림', (0, batch(crc=1)))
+    send('길이 너무 작음', (0, batch(size=5)))
+    send('길이가 실제보다 큼', (0, batch(size=5000)))
+    send('첫 오프셋 1', (0, batch(base=1)))
+    send('개수 틀림', (0, batch(n=2, count=3)))
+    send('개수 0', (0, batch(n=1, count=0)))
+    send('마지막 순번 음수', (0, batch(last=-1, count=0)))
+    send('적힌 것보다 적음', (0, batch(n=1, count=2, last=1)))
+    send('적힌 것보다 많음', (0, batch(n=3, count=2, last=1)))
+    send('레코드 길이 틀림', (0, batch([b'\x40' + record(0)[1:]])))
+    send('레코드 안쪽 길이 틀림', (0, batch([record(0)[:-3] + b'\x40v\0'])))
+    if v >= 7:
+        send('압축 번호 7', (0, batch(attr=7)))
+    send('gzip 적힌 것보다 적음', (0, batch(n=1, count=2, last=1, attr=1, pack=gzip.compress)))
+    send('제어 배치', (0, batch(attr=32)))
+    send('트랜잭션 배치', (0, batch(attr=16, pid=1, epoch=0, seq=0)))
+    send('먼 미래', (0, batch(ts=NOW + 10 ** 8, n=2)))
+    send('아주 옛날', (0, batch(ts=1)))
+    send('시각 없음', (0, batch([record(0)], ts=-1, max_ts=-1)))
+    send('가장 늦은 시각 틀림', (0, batch(n=3, max_ts=NOW + 99)))
+    send('저장 시각 표시', (0, batch(attr=8)))
+    send('너무 큼', (0, batch([record(0, value=b'x' * 1048600)])))
+    send('성공과 실패 섞임', (0, batch()), (1, batch(crc=1)), (2, batch(base=1)))
+    send('모르는 프로듀서의 중간 순번', (1, batch(pid=9000, epoch=0, seq=7)))
+    send('순번 음수', (1, batch(pid=9001, epoch=0, seq=-1)))
+    send('첫 배치', (1, batch(n=2, pid=9002, epoch=0, seq=0)))
+    send('다음 배치', (1, batch(n=2, pid=9002, epoch=0, seq=2)))
+    send('재전송', (1, batch(n=2, pid=9002, epoch=0, seq=0)))
+    send('건너뛴 순번', (1, batch(pid=9002, epoch=0, seq=9)))
+    send('겹치지만 다른 묶음', (1, batch(n=3, pid=9002, epoch=0, seq=0)))
+    send('새 epoch 중간 순번', (1, batch(pid=9002, epoch=1, seq=5)))
+    send('새 epoch', (1, batch(pid=9002, epoch=1, seq=0)))
+    send('옛 epoch', (1, batch(pid=9002, epoch=0, seq=4)))
+    for i in range(6):
+        send(f'여섯 배치 {i}', (2, batch(pid=9003, epoch=0, seq=i)))
+    send('다섯 개 전 재전송', (2, batch(pid=9003, epoch=0, seq=1)))
+    send('여섯 개 전 재전송', (2, batch(pid=9003, epoch=0, seq=0)))
+    send('순번 끝', (2, batch(n=2, pid=9004, epoch=0, seq=2 ** 31 - 1)))
+    send('순번 처음으로', (2, batch(pid=9004, epoch=0, seq=1)))
+    # 저장된 바이트까지 같은지
+    for i in range(3):
+        fetch(f'쓴 것 다시 읽기 {i}', 12, name, tid, (i, 0, 1 << 20, {}))
+
+name = T('fetch')
+tid = create(name, 4)
+produce('읽기 준비', 9, name, tid, (0, batch(n=3)), (1, batch(BIG)))
+for i in range(20):
+    produce('읽기 준비', 9, name, tid, (0, batch(n=2, ts=NOW + i * 10)), (1, batch(BIG)))
+for v in range(4, 19):
+    read = lambda label, *parts, **k: fetch(label, v, name, tid, *parts, **k)
+    read('처음부터', (0, 0, 1 << 20, {}))
+    read('배치 중간부터', (0, 10, 1 << 20, {}))
+    read('끝', (0, 43, 1 << 20, {}))
+    read('끝 다음', (0, 44, 1 << 20, {}))
+    read('음수', (0, -1, 1 << 20, {}))
+    read('빈 파티션', (2, 0, 1 << 20, {}))
+    read('파티션 상한에서 잘림', (0, 0, 300, {}))
+    read('첫 배치보다 작은 상한', (1, 0, 10, {}))
+    read('둘째 파티션은 상한 지킴', (1, 0, 10, {}), (0, 0, 10, {}))
+    read('전체 상한', (1, 0, 1 << 20, {}), (0, 0, 1 << 20, {}), max_bytes=3000)
+    read('전체 상한 0', (1, 0, 1 << 20, {}), max_bytes=0)
+    read('없는 파티션 섞임', (0, 40, 1 << 20, {}), (9, 0, 1 << 20, {}), (1, 80, 1 << 20, {}))
+    read('같은 파티션 두 번', (0, 0, 1 << 20, {}), (0, 41, 1 << 20, {}))
+    read('커밋된 것만', (0, 40, 1 << 20, {}), IsolationLevel=1)
+    read('커밋된 것만 - 끝', (0, 43, 1 << 20, {}), IsolationLevel=1)
+    read('기다려도 없음', (0, 43, 1 << 20, {}), wait=300)
+    read('모자란 채 시간 초과', (0, 41, 1 << 20, {}), wait=300, min_bytes=10000)
+    fetch('없는 토픽', v, T('none'), NOWHERE, (0, 0, 1 << 20, {}))
+    each('빈 목록', 'Fetch', v, lambda p: dict(MaxWaitMs=300, MinBytes=1, MaxBytes=1 << 20, Topics=[]))
+    if v >= 7:
+        read('새 세션', (0, 40, 1 << 20, {}), SessionEpoch=0)
+        read('모르는 세션', (0, 40, 1 << 20, {}), SessionId=123, SessionEpoch=5)
+        read('세션 끝내기', (0, 40, 1 << 20, {}), SessionId=123, SessionEpoch=-1)
+    if v >= 9:
+        read('맞는 epoch', (0, 40, 1 << 20, dict(CurrentLeaderEpoch=0)))
+        read('앞선 epoch', (0, 40, 1 << 20, dict(CurrentLeaderEpoch=5)))
+
+name = T('offsets')
+tid = create(name, 4)
+produce('조회 준비', 9, name, tid, (0, batch(n=3, ts=1000)), (3, batch(n=3, ts=5000, attr=1, pack=gzip.compress)))
+produce('조회 준비', 9, name, tid, (0, batch([record(0, 50), record(1, 20), record(2, 50)], ts=2000, max_ts=2050)))
+produce('조회 준비', 9, name, tid, (0, batch(n=2, ts=1500)))
+produce('조회 준비', 9, name, tid, (2, batch([record(0)], ts=-1, max_ts=-1)))
+for v in range(1, 12):
+    ask = lambda label, *parts, **k: offsets(label, v, name, *parts, **k)
+    for ts in (-1, -2, -3, -4, -5, -6, -7):
+        for i in range(4):
+            ask(f'특별한 값 {ts} 파티션 {i}', (i, ts, {}))
+    for ts in (0, 1000, 1001, 1002, 1003, 1500, 2000, 2020, 2021, 2050, 2051):
+        ask(f'시각 {ts}', (0, ts, {}))
+    for ts in (5000, 5001, 5003):
+        ask(f'gzip 시각 {ts}', (3, ts, {}))
+    ask('빈 파티션 시각', (1, 0, {}))
+    ask('없는 파티션', (9, -1, {}))
+    ask('여러 파티션', (0, -1, {}), (1, -1, {}), (3, -2, {}))
+    ask('같은 파티션 두 번', (0, -1, {}), (0, -2, {}))
+    offsets('없는 토픽', v, T('none'), (0, -1, {}))
+    if v >= 4:
+        ask('앞선 epoch', (0, -1, dict(CurrentLeaderEpoch=5)))
+
+# 방금 뜬 Kafka 는 첫 번호를 받을 때까지 14 (COORDINATOR_LOAD_IN_PROGRESS)
+NEW_ID = dict(TransactionalId=None, TransactionTimeoutMs=60000)
+while call(REAL, 'InitProducerId', 5, NEW_ID)['ErrorCode'] == 14:
+    time.sleep(0.5)
+for v in range(0, 7):
+    both('번호 발급', 'InitProducerId', v, NEW_ID)
+    if v >= 3:
+        both('있던 번호로', 'InitProducerId', v, dict(TransactionalId=None, TransactionTimeoutMs=1, ProducerId=5, ProducerEpoch=0))
+        both('epoch 만', 'InitProducerId', v, dict(TransactionalId=None, TransactionTimeoutMs=1, ProducerId=-1, ProducerEpoch=0))
+
 for v in range(0, 5):
     a, b = [call(p, 'ApiVersions', v, dict(ClientSoftwareName='cmp', ClientSoftwareVersion='1.0')) for p in (REAL, OURS)]
     mine = {k['ApiKey'] for k in b['ApiKeys']}
@@ -324,6 +569,17 @@ raw('ApiVersions v5 빈 본문', frame(18, 5, b'', False))
 raw('Metadata v14', frame(3, 14, b'\0' * 8, True))
 raw('Metadata v-1', frame(3, -1, b'\0' * 8, False))
 raw('CreateTopics v1', frame(19, 1, b'\0' * 20, False))
+# acks=0 - 응답 없이 같은 접속의 다음 요청으로, 실패하면 접속 종료
+name = T('silent')
+tid = create(name)
+for label, index in [('acks 0', 0), ('acks 0 없는 파티션', 9)]:
+    got = []
+    for port in (REAL, OURS):
+        body = encode(SCHEMA['ProduceRequest']['fields'], 9, True, dict(Acks=0, TimeoutMs=5000, TopicData=[
+            dict(Name=name, PartitionData=[dict(Index=index, Records=batch())])]))
+        got.append(talk(port, frame(0, 9, body, True) + frame(18, 0, b'', False, corr=8), 3))
+    check(label, *[x if isinstance(x, str) else x[4:8].hex() for x in got])
+fetch('acks 0 로 쓴 것', 12, name, tid, (0, 0, 1 << 20, {}))
 raw('없는 종류 9999', frame(9999, 0, b'', False))
 raw('길이 음수', struct.pack('>i', -5))
 raw('길이 0', struct.pack('>i', 0))

@@ -1,5 +1,6 @@
 package aquakafka.protocol;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /** 늘어나는 바이트 버퍼 - 빅 엔디언 */
@@ -48,6 +49,13 @@ public final class ByteWriter {
         grow(value.length);
         System.arraycopy(value, 0, buffer, size, value.length);
         size += value.length;
+    }
+
+    void bytes(ByteBuffer value) {
+        int length = value.remaining();
+        grow(length);
+        value.get(value.position(), buffer, size, length);
+        size += length;
     }
 
     /** 이미 쓴 자리 덮어쓰기 - 맨 앞 전체 길이 */

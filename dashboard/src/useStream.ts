@@ -1,5 +1,5 @@
 import { useEffect, useReducer } from 'react'
-import type { Broker, ServerEvent, State } from './types'
+import type { Broker, Entry, Item, ServerEvent, State } from './types'
 
 /** 서버 보관 개수(Recorder.CAPACITY)와 같게 - 더 오래된 요청은 바이트 조회 불가 */
 const MAX_EVENTS = 500
@@ -11,7 +11,7 @@ export interface Stream {
   broker: Broker | null
   state: State | null
   /** 오래된 것부터 */
-  events: ServerEvent[]
+  events: Item[]
 }
 
 type Action =
@@ -30,8 +30,29 @@ function reduce(stream: Stream, action: Action): Stream {
     case 'state':
       return { ...stream, state: action.state }
     case 'events':
-      return { ...stream, events: [...stream.events, ...action.events].slice(-MAX_EVENTS) }
+      return { ...stream, events: append(stream.events, action.events) }
   }
+}
+
+/** 이어진 빈 Fetch 는 마지막 하나만 - 서버 Recorder 와 같은 규칙 */
+function append(items: Item[], events: ServerEvent[]): Item[] {
+  const all = [...items]
+  for (const event of events) {
+    if (event.type !== 'exchange') {
+      all.push(event)
+      continue
+    }
+    const last = all.findLast(
+      (item): item is Entry => item.type === 'exchange' && item.connection === event.connection,
+    )
+    if (last && last.emptyFetches > 0 && event.emptyFetches > 1) {
+      all.splice(all.indexOf(last), 1)
+      all.push({ ...event, line: last.line })
+    } else {
+      all.push({ ...event, line: event.seq })
+    }
+  }
+  return all.slice(-MAX_EVENTS)
 }
 
 export function useStream(): Stream {

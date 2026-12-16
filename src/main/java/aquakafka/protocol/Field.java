@@ -11,13 +11,19 @@ import java.util.List;
  * @param fallback  그 버전에 필드가 없을 때의 값
  * @param classic   flexible 버전에서도 옛 2바이트 길이 유지 - 요청 헤더의 ClientId 하나뿐
  * @param element   기본 타입 배열의 원소 - 아니면 null
- * @param children  구조체 배열의 원소 필드 - 아니면 빈 목록
+ * @param children  구조체 또는 구조체 배열 원소의 필드 - 아니면 빈 목록
  */
 public record Field(String name, Type type, Versions versions, Versions nullable, int tag, Object fallback,
                     boolean classic, Type element, List<Field> children) {
 
     public static Field field(String name, Type type, String versions) {
         return new Field(name, type, Versions.of(versions), Versions.NONE, -1, type.zero(), false, null, List.of());
+    }
+
+    /** 구조체 하나 - 정의에 태그 필드로만 나옴, null 이면 생략 */
+    public static Field struct(String name, String versions, Field... children) {
+        return new Field(name, Type.STRUCT, Versions.of(versions), Versions.NONE, -1, null, false, null,
+                List.of(children));
     }
 
     /** 구조체 배열 */

@@ -6,7 +6,9 @@ import type { Api, WireField, WireMessage } from '../types'
 /** 필드 옆에 바로 보이는 바이트 수 - 나머지는 개수로 */
 const SHOWN_BYTES = 10
 /** 묶음을 접었을 때 대신 보여 줄 필드 - 앞에 있는 것부터 */
-const KEY_FIELDS = ['Name', 'NodeId', 'PartitionIndex', 'ApiKey']
+const KEY_FIELDS = ['Name', 'Topic', 'NodeId', 'PartitionIndex', 'Partition', 'Index', 'ApiKey', 'BaseOffset', 'Value']
+/** 설명을 붙이지 않아도 되는 값 */
+const NAMELESS = ['Name', 'Topic', 'Value']
 
 /** 메시지 하나 - 필드마다 이름, 값, 그 값이 차지한 바이트 */
 export const Message = memo(function Message({
@@ -29,7 +31,7 @@ export const Message = memo(function Message({
     const end = childrenEnd(fields, i)
     const item = field.type === 'struct'
     // 원소가 하나뿐인 목록은 처음부터 펼침
-    const open = !item || (parentCount(fields, i) === '1') !== flipped.has(i)
+    const open = !item || isOnly(field, fields[end]) !== flipped.has(i)
     rows.push(
       <Row
         key={i}
@@ -135,18 +137,19 @@ function childrenEnd(fields: WireField[], index: number): number {
   return end
 }
 
-/** 묶음이 든 목록의 원소 수 */
-function parentCount(fields: WireField[], index: number): string | null {
-  for (let i = index - 1; i >= 0; i--) {
-    if (fields[i].depth < fields[index].depth) return fields[i].value
-  }
-  return null
+/**
+ * 목록에 하나뿐인 묶음인지
+ *
+ * @param next 묶음이 끝난 다음 필드
+ */
+function isOnly(item: WireField, next: WireField | undefined): boolean {
+  return item.name === '[0]' && !(next?.depth === item.depth && next.type === 'struct')
 }
 
 function summary(children: WireField[], apis: Api[]): string {
   for (const name of KEY_FIELDS) {
     const field = children.find((child) => child.name === name && child.value !== null)
-    if (field) return apiName(field, apis) ?? (name === 'Name' ? '' : (FIELD_GLOSS[name] ?? name) + ' ') + field.value
+    if (field) return apiName(field, apis) ?? (NAMELESS.includes(name) ? '' : (FIELD_GLOSS[name] ?? name) + ' ') + field.value
   }
   return ''
 }
