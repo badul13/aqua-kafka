@@ -79,6 +79,7 @@ final class DashboardJson {
             Json.field(out, "index", partition.index());
             Json.field(out, "leader", partition.leader());
             Json.field(out, "epoch", partition.leaderEpoch());
+            Json.field(out, "startOffset", partition.log().startOffset());
             Json.field(out, "endOffset", partition.log().endOffset());
             Json.name(out, "replicas");
             out.append(partition.replicas());

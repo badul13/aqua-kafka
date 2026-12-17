@@ -14,6 +14,9 @@ import java.util.zip.GZIPOutputStream;
 /** 시험용 레코드 배치 - 클라이언트가 만드는 모양 */
 public final class Batches {
 
+    /** 프로듀서가 보낸 배치의 시각 - 오래된 프로듀서는 재시작할 때 잊으므로 지금 */
+    static final long NOW = System.currentTimeMillis();
+
     private Batches() {
     }
 
@@ -27,7 +30,7 @@ public final class Batches {
     }
 
     static ByteBuffer from(long producerId, int sequence, String... values) {
-        return build(1000, producerId, sequence, false, values);
+        return build(NOW, producerId, sequence, false, values);
     }
 
     private static ByteBuffer build(long timestamp, long producerId, int sequence, boolean gzip, String... values) {

@@ -3,6 +3,7 @@ package aquakafka;
 import aquakafka.broker.Broker;
 import aquakafka.broker.Topic;
 import aquakafka.broker.Topics;
+import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
 
 import java.io.IOException;
@@ -22,6 +23,9 @@ final class Options {
         }
     }
 
+    /** Kafka 가 받는 가장 작은 값 */
+    private static final int MIN_SEGMENT_BYTES = 1024 * 1024;
+
     int port = 9092;
     /** 루프백 - 방화벽 팝업 회피, 다른 컴퓨터에서 붙을 때만 0.0.0.0 */
     String bind = "127.0.0.1";
@@ -31,6 +35,11 @@ final class Options {
     Path logDir = Path.of("data");
     int numPartitions = 1;
     boolean autoCreateTopics = true;
+    int segmentBytes = LogConfig.DEFAULT.segmentBytes();
+    long rollMillis = LogConfig.DEFAULT.rollMillis();
+    long retentionBytes = LogConfig.DEFAULT.retentionBytes();
+    long retentionMillis = LogConfig.DEFAULT.retentionMillis();
+    long retentionCheckMillis = LogConfig.DEFAULT.retentionCheckMillis();
     int dashboardPort = 8080;
     String dashboardBind = "127.0.0.1";
     boolean dashboard = true;
@@ -54,6 +63,13 @@ final class Options {
                 case "--log-dir" -> options.logDir = path(name, value(name, words));
                 case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
                 case "--auto-create-topics-enable" -> options.autoCreateTopics = bool(name, value(name, words));
+                case "--log-segment-bytes" ->
+                        options.segmentBytes = number(name, value(name, words), MIN_SEGMENT_BYTES, Integer.MAX_VALUE);
+                case "--log-roll-ms" -> options.rollMillis = longNumber(name, value(name, words), 1);
+                case "--log-retention-bytes" -> options.retentionBytes = longNumber(name, value(name, words), -1);
+                case "--log-retention-ms" -> options.retentionMillis = retentionMillis(name, value(name, words));
+                case "--log-retention-check-interval-ms" ->
+                        options.retentionCheckMillis = longNumber(name, value(name, words), 1);
                 case "--topic" -> options.topic(value(name, words));
                 case "--dashboard-port" -> options.dashboardPort = number(name, value(name, words), 0, 65535);
                 case "--dashboard-bind" -> options.dashboardBind = value(name, words);
@@ -85,13 +101,15 @@ final class Options {
      * @throws Invalid --topic 이름이 규칙 위반
      */
     Topics openTopics(MetadataLog metadata) throws IOException {
-        Topics opened = new Topics(nodeId, numPartitions, metadata);
+        Topics opened = new Topics(nodeId, numPartitions, metadata, new LogConfig(segmentBytes, rollMillis,
+                retentionBytes, retentionMillis, retentionCheckMillis, LogConfig.DEFAULT.indexIntervalBytes()));
         topics.forEach((name, partitions) -> {
             try {
                 if (!opened.contains(name)) {
                     opened.create(name, partitions);
                 }
             } catch (Topic.Rejected e) {
+                opened.close();
                 throw new Invalid("--topic " + name + ": " + e.getMessage());
             }
         });
@@ -111,8 +129,16 @@ final class Options {
     }
 
     private static int number(String name, String text, int min, int max) {
+        return (int) number(name, text, min, (long) max);
+    }
+
+    private static long longNumber(String name, String text, long min) {
+        return number(name, text, min, Long.MAX_VALUE);
+    }
+
+    private static long number(String name, String text, long min, long max) {
         try {
-            int number = Integer.parseInt(text);
+            long number = Long.parseLong(text);
             if (number >= min && number <= max) {
                 return number;
             }
@@ -120,6 +146,15 @@ final class Options {
             // 아래에서 같은 문구로
         }
         throw new Invalid(name + " 범위 " + min + "~" + max + ": " + text);
+    }
+
+    /** -1 은 무제한, 0 은 Kafka 도 거절 */
+    private static long retentionMillis(String name, String text) {
+        long millis = longNumber(name, text, -1);
+        if (millis == 0) {
+            throw new Invalid(name + " 값은 -1 또는 1 이상: " + text);
+        }
+        return millis;
     }
 
     private static Path path(String name, String text) {

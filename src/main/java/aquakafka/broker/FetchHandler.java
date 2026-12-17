@@ -36,15 +36,15 @@ final class FetchHandler {
     private record Wanted(Target target, Topic topic, Topic.Partition partition, Struct request) {
     }
 
-    /** @param position 읽기 시작한 파일 위치 - 오류면 -1 */
-    private record Read(Wanted wanted, Struct result, long position) {
+    /** @param position 읽기 시작한 자리 - 오류면 null */
+    private record Read(Wanted wanted, Struct result, PartitionLog.Position position) {
 
         int size() {
             return result.records("Records").remaining();
         }
 
         boolean failed() {
-            return position < 0;
+            return position == null;
         }
     }
 
@@ -106,8 +106,16 @@ final class FetchHandler {
     private static CompletableFuture<Void> waitFor(List<Read> reads, int minBytes, int maxWait) {
         CompletableFuture<Void> ready = new CompletableFuture<>();
         Runnable check = () -> {
-            long available = reads.stream().mapToLong(read -> Math.min(read.wanted.partition.log()
-                    .bytesAfter(read.position), read.wanted.request.int32("PartitionMaxBytes"))).sum();
+            long available = 0;
+            for (Read read : reads) {
+                long bytes = read.wanted.partition.log().bytesAfter(read.position);
+                if (bytes < 0) {
+                    // 읽던 파일이 다 찼음 - 더 기다려도 이 파일에서는 늘지 않음 (DelayedFetch.tryComplete)
+                    ready.complete(null);
+                    return;
+                }
+                available += Math.min(bytes, read.wanted.request.int32("PartitionMaxBytes"));
+            }
             if (available >= minBytes) {
                 ready.complete(null);
             }
@@ -137,21 +145,22 @@ final class FetchHandler {
         Topic.Partition partition = wanted.partition;
         ErrorCode problem = partition.checkEpoch(wanted.request.int32("CurrentLeaderEpoch"));
         if (problem != null) {
-            return new Read(wanted, failed(problem), -1);
+            return new Read(wanted, failed(problem), null);
         }
         try {
             PartitionLog.Slice slice = partition.log().read(wanted.request.int64("FetchOffset"),
                     Math.min(left, wanted.request.int32("PartitionMaxBytes")), atLeastOne);
             if (slice == null) {
-                return new Read(wanted, failed(ErrorCode.OFFSET_OUT_OF_RANGE), -1);
+                return new Read(wanted, failed(ErrorCode.OFFSET_OUT_OF_RANGE), null);
             }
             return new Read(wanted, new Struct().error(ErrorCode.NONE)
                     .set("HighWatermark", slice.endOffset()).set("LastStableOffset", slice.endOffset())
-                    .set("LogStartOffset", 0L).set("AbortedTransactions", committedOnly ? List.of() : null)
+                    .set("LogStartOffset", slice.startOffset())
+                    .set("AbortedTransactions", committedOnly ? List.of() : null)
                     .set("Records", slice.records()), slice.position());
         } catch (IOException e) {
             wanted.topic.logFailure(partition, "읽기", e);
-            return new Read(wanted, failed(ErrorCode.KAFKA_STORAGE_ERROR), -1);
+            return new Read(wanted, failed(ErrorCode.KAFKA_STORAGE_ERROR), null);
         }
     }
 

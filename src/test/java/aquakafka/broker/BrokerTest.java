@@ -5,6 +5,7 @@ import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,7 +41,7 @@ class BrokerTest {
     @BeforeEach
     void open() throws IOException {
         metadata = MetadataLog.open(data);
-        topics = new Topics(1, 2, metadata);
+        topics = new Topics(1, 2, metadata, LogConfig.DEFAULT);
         broker = broker(true);
     }
 

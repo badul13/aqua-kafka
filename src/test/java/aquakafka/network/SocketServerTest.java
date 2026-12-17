@@ -5,6 +5,7 @@ import aquakafka.broker.Topics;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Event;
 import aquakafka.observe.Recorder;
+import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,7 @@ class SocketServerTest {
     @BeforeEach
     void start() throws IOException {
         MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 1, metadata);
+        topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
         server = new SocketServer("127.0.0.1", 0, recorder);
         broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics, metadata);
         server.start(broker);

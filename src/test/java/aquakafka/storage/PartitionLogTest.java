@@ -15,12 +15,17 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,28 +38,101 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PartitionLogTest {
 
     private static final int ALL = Integer.MAX_VALUE;
+    /** 정상 종료 뒤의 기동 */
+    private static final long CLEAN = Long.MAX_VALUE;
 
     @TempDir
     private Path data;
+    private final ScheduledExecutorService background = Executors.newSingleThreadScheduledExecutor();
+    private LogConfig config = LogConfig.DEFAULT;
     private PartitionLog log;
 
     @BeforeEach
     void open() throws IOException {
-        log = PartitionLog.open(data, "t", 0);
+        open(0);
+    }
+
+    private void open(long recoveryPoint) throws IOException {
+        log = PartitionLog.open(folder(), config, recoveryPoint, background);
     }
 
     @AfterEach
     void close() throws IOException {
         log.close();
+        background.shutdownNow();
     }
 
     private void reopen() throws IOException {
+        reopen(CLEAN);
+    }
+
+    /** @param recoveryPoint CLEAN 이 아니면 갑자기 꺼진 것으로 보고 여기부터 다시 검사 */
+    private void reopen(long recoveryPoint) throws IOException {
         log.close();
-        open();
+        open(recoveryPoint);
+    }
+
+    /** 파일 크기와 보관 기준을 작게 */
+    private void limit(int segmentBytes, long retentionBytes, long retentionMillis) throws IOException {
+        config = new LogConfig(segmentBytes, LogConfig.DEFAULT.rollMillis(), retentionBytes, retentionMillis,
+                LogConfig.DEFAULT.retentionCheckMillis(), 200);
+        reopen();
+    }
+
+    private Path folder() {
+        return data.resolve("t-0");
     }
 
     private Path file() {
-        return data.resolve("t-0").resolve("00000000000000000000.log");
+        return file(0, ".log");
+    }
+
+    private Path file(long offset, String suffix) {
+        return folder().resolve(Segment.fileName(offset, suffix));
+    }
+
+    /** suffix 로 끝나는 파일들의 오프셋 */
+    private List<Long> files(String suffix) throws IOException {
+        try (Stream<Path> files = Files.list(folder())) {
+            return files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(suffix))
+                    .map(name -> Long.parseLong(name.substring(0, 20))).sorted().toList();
+        }
+    }
+
+    private Map<String, List<Byte>> contents() throws IOException {
+        Map<String, List<Byte>> contents = new TreeMap<>();
+        try (Stream<Path> files = Files.list(folder())) {
+            for (Path file : files.toList()) {
+                List<Byte> bytes = new ArrayList<>();
+                for (byte one : Files.readAllBytes(file)) {
+                    bytes.add(one);
+                }
+                contents.put(file.getFileName().toString(), bytes);
+            }
+        }
+        return contents;
+    }
+
+    /** 파일마다 배치 셋 - 배치 하나가 메시지 하나 */
+    private void fillThreePerFile(int batches) throws IOException {
+        limit(Batches.of(0, "x").capacity() * 3, -1, -1);
+        for (int i = 0; i < batches; i++) {
+            assertEquals(i, append(Batches.of(i * 10L, "x")));
+        }
+    }
+
+    /** 처음부터 끝까지 이어서 읽은 오프셋 */
+    private List<Long> readAll() throws IOException {
+        List<Long> offsets = new ArrayList<>();
+        for (long next = log.startOffset(); next < log.endOffset(); next = offsets.getLast() + 1) {
+            ranges(next, ALL).forEach(range -> offsets.addAll(range.getFirst().equals(range.getLast())
+                    ? List.of(range.getFirst()) : range));
+        }
+        return offsets;
+    }
+
+    private static List<Long> between(long from, long to) {
+        return LongStream.range(from, to).boxed().toList();
     }
 
     private long append(ByteBuffer batch) throws IOException {
@@ -222,5 +300,273 @@ class PartitionLogTest {
         }
         assertEquals(2000, offsets.size());
         assertEquals(4000, log.endOffset());
+    }
+
+    @Test
+    void 파일이_차면_새_파일로() throws IOException {
+        fillThreePerFile(8);
+        assertEquals(List.of(0L, 3L, 6L), files(".log"));
+        assertEquals(List.of(0L, 3L, 6L), files(".index"));
+        assertEquals(List.of(0L, 3L, 6L), files(".timeindex"));
+        assertEquals(List.of(3L, 6L), files(".snapshot"));
+        assertEquals(List.of(List.of(1L, 1L), List.of(2L, 2L)), ranges(1, ALL), "한 번에 한 파일까지만");
+        for (long recoveryPoint : new long[] {CLEAN, 0, 4, 8}) {
+            reopen(recoveryPoint);
+            assertEquals(between(0, 8), readAll());
+            for (int i = 0; i < 8; i++) {
+                assertEquals(i, log.firstSince(i * 10L - 5).offset());
+            }
+            assertEquals(7, log.latest().offset());
+        }
+        assertEquals(8, append(Batches.of(80, "x")));
+        assertEquals(9, append(Batches.of(90, "x")));
+        assertEquals(List.of(0L, 3L, 6L, 9L), files(".log"));
+    }
+
+    @Test
+    void 첫_메시지보다_일주일_늦은_메시지는_새_파일에() throws IOException {
+        long week = LogConfig.DEFAULT.rollMillis();
+        append(Batches.of(1000, "a"));
+        append(Batches.of(1000 + week, "b"));
+        assertEquals(List.of(0L), files(".log"));
+        reopen();
+        append(Batches.of(1001 + week, "c"));
+        assertEquals(List.of(0L, 2L), files(".log"));
+    }
+
+    @Test
+    void 파일_하나보다_큰_배치는_거절() throws IOException {
+        limit(100, -1, -1);
+        assertEquals(ErrorCode.RECORD_LIST_TOO_LARGE, rejection(Batches.of(1, "x".repeat(100))));
+    }
+
+    @Test
+    void 깨진_파일_뒤의_파일은_버림() throws IOException {
+        fillThreePerFile(11);
+        log.close();
+        byte[] bytes = Files.readAllBytes(file(3, ".log"));
+        bytes[bytes.length - 2] ^= 1;
+        Files.write(file(3, ".log"), bytes);
+        open(3);
+        assertEquals(5, log.endOffset());
+        assertEquals(between(0, 5), readAll());
+        assertEquals(List.of(0L, 3L), files(".log"));
+        assertEquals(List.of(0L, 3L), files(".index"));
+        assertEquals(5, append(Batches.of(1, "x")));
+        reopen(0);
+        assertEquals(between(0, 6), readAll());
+    }
+
+    @Test
+    void 중간_파일이_통째로_짧아져도_이어진_데까지만() throws IOException {
+        fillThreePerFile(8);
+        log.close();
+        Files.write(file(3, ".log"), Arrays.copyOf(Files.readAllBytes(file(3, ".log")),
+                Batches.of(0, "x").capacity() * 2));
+        open(0);
+        assertEquals(between(0, 5), readAll());
+        assertEquals(List.of(0L, 3L), files(".log"));
+    }
+
+    @Test
+    void 디스크에_쓴_자리_앞은_다시_읽지_않음() throws IOException {
+        fillThreePerFile(8);
+        log.close();
+        byte[] bytes = Files.readAllBytes(file());
+        bytes[bytes.length - 2] ^= 1;
+        Files.write(file(), bytes);
+        for (long recoveryPoint : new long[] {CLEAN, 3}) {
+            open(recoveryPoint);
+            assertEquals(8, log.endOffset());
+            log.close();
+        }
+        open(2);
+        assertEquals(2, log.endOffset());
+    }
+
+    @Test
+    void 색인은_다시_만들어도_같은_내용() throws IOException {
+        limit(5000, -1, -1);
+        for (int i = 0; i < 500; i++) {
+            append(Batches.of(i % 7 == 0 ? 0 : i * 10L, "x", "y"));
+        }
+        log.close();
+        Map<String, List<Byte>> before = contents();
+        assertTrue(before.get("00000000000000000000.index").size() > 8);
+        open(0);
+        log.close();
+        assertEquals(before, contents(), "전부 다시 검사");
+        Files.delete(file(0, ".index"));
+        Files.write(file(0, ".timeindex"), new byte[5]);
+        open(CLEAN);
+        log.close();
+        assertEquals(before, contents(), "색인만 없거나 깨짐");
+    }
+
+    @Test
+    void 어디서_끊겨도_앞에서부터_이어진_메시지() throws IOException {
+        fillThreePerFile(7);
+        log.close();
+        byte[] whole = Files.readAllBytes(file(3, ".log"));
+        int batch = whole.length / 3;
+        Map<Path, byte[]> saved = new TreeMap<>();
+        try (Stream<Path> files = Files.list(folder())) {
+            for (Path path : files.toList()) {
+                saved.put(path, Files.readAllBytes(path));
+            }
+        }
+        for (int length = 0; length < whole.length; length++) {
+            for (Map.Entry<Path, byte[]> one : saved.entrySet()) {
+                Files.write(one.getKey(), one.getValue());
+            }
+            Files.write(file(3, ".log"), Arrays.copyOf(whole, length));
+            open(3);
+            assertEquals(between(0, 3 + length / batch), readAll());
+            log.close();
+        }
+    }
+
+    @Test
+    void 지우다_꺼진_파일과_짝_없는_색인은_기동할_때_정리() throws IOException {
+        fillThreePerFile(4);
+        log.close();
+        Files.write(file(90, ".log.deleted"), new byte[10]);
+        Files.write(file(90, ".index"), new byte[8]);
+        open(CLEAN);
+        assertEquals(List.of(0L, 3L), files(".index"));
+        assertEquals(List.of(), files(".deleted"));
+        assertEquals(between(0, 4), readAll());
+    }
+
+    @Test
+    void 보관_크기를_넘기면_오래된_파일부터_삭제() throws IOException {
+        int batch = Batches.of(0, "x").capacity();
+        fillThreePerFile(10);
+        limit(batch * 3, batch * 5, -1);
+        PartitionLog.Slice before = log.read(0, ALL, true);
+        assertEquals(1, log.deleteOld(0), "10개에서 3개를 지우면 7개, 하나 더 지우면 5개보다 적음");
+        assertEquals(0, log.deleteOld(0));
+        assertEquals(3, log.startOffset());
+        assertEquals(between(3, 10), readAll());
+        assertNull(log.read(2, ALL, true));
+        assertEquals(3, log.firstSince(0).offset());
+        assertEquals(batch * 3, before.records().remaining());
+        assertEquals(List.of(0L), files(".log.deleted"));
+        reopen();
+        assertEquals(List.of(), files(".deleted"));
+        assertEquals(3, log.startOffset());
+        assertEquals(10, append(Batches.of(1, "x")));
+    }
+
+    @Test
+    void 보관_시간이_지난_파일만_삭제() throws IOException {
+        int batch = Batches.of(0, "x").capacity();
+        fillThreePerFile(8);
+        limit(batch * 3, -1, 100);
+        assertEquals(0, log.deleteOld(120), "첫 파일의 가장 늦은 시각 20");
+        assertEquals(1, log.deleteOld(121));
+        assertEquals(3, log.startOffset());
+    }
+
+    @Test
+    void 전부_지워도_오프셋은_이어짐() throws IOException {
+        int batch = Batches.of(0, "x").capacity();
+        fillThreePerFile(8);
+        limit(batch * 3, -1, 100);
+        assertEquals(3, log.deleteOld(1000));
+        for (long recoveryPoint : new long[] {CLEAN, 0}) {
+            assertEquals(0, log.deleteOld(5000));
+            assertEquals(8, log.startOffset());
+            assertEquals(8, log.endOffset());
+            assertEquals(List.of(8L), files(".log"));
+            assertNull(log.latest());
+            assertEquals(0, log.read(8, ALL, true).records().remaining());
+            reopen(recoveryPoint);
+        }
+        assertEquals(8, append(Batches.of(1, "x")));
+        assertEquals(between(8, 9), readAll());
+    }
+
+    @Test
+    void 시각이_없는_메시지는_저장한_때부터() throws IOException {
+        limit(1000, -1, 60_000);
+        append(Batches.seal(Batches.of(-1, "x").putLong(35, -1)));
+        long now = System.currentTimeMillis();
+        assertEquals(0, log.deleteOld(now));
+        assertEquals(1, log.deleteOld(now + 70_000));
+    }
+
+    @Test
+    void 프로듀서_순번은_스냅샷과_그_뒤의_메시지에서() throws IOException {
+        limit(Batches.from(7, 0, "x").capacity() * 3, -1, -1);
+        for (int i = 0; i < 5; i++) {
+            append(Batches.from(7, i, "x"));
+        }
+        append(Batches.from(8, 0, "x"));
+        for (long recoveryPoint : new long[] {CLEAN, 0}) {
+            reopen(recoveryPoint);
+            assertEquals(4, append(Batches.from(7, 4, "x")), "재전송");
+            assertEquals(ErrorCode.OUT_OF_ORDER_SEQUENCE_NUMBER, rejection(Batches.from(7, 9, "x")));
+        }
+        log.close();
+        // 깨진 스냅샷 - 앞의 것과 메시지로 복구
+        byte[] snapshot = Files.readAllBytes(file(6, ".snapshot"));
+        snapshot[snapshot.length - 1] ^= 1;
+        Files.write(file(6, ".snapshot"), snapshot);
+        open(CLEAN);
+        assertEquals(4, append(Batches.from(7, 4, "x")));
+        assertEquals(6, append(Batches.from(7, 5, "x")));
+    }
+
+    @Test
+    void 하루_조용한_프로듀서는_잊음() throws IOException {
+        append(Batches.from(7, 0, "x"));
+        log.removeExpiredProducers(Batches.NOW + 24 * 3_600_000L - 1);
+        assertEquals(0, append(Batches.from(7, 0, "x")));
+        log.removeExpiredProducers(Batches.NOW + 24 * 3_600_000L);
+        assertEquals(1, append(Batches.from(7, 0, "x")));
+    }
+
+    @Test
+    void 쓰고_지우는_동안에도_읽기는_끊김_없이() throws Exception {
+        limit(3000, 9000, -1);
+        try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
+            Future<?> writer = threads.submit((Callable<Void>) () -> {
+                for (int n = 0; n < 5000; n++) {
+                    append(Batches.of(n, "v"));
+                }
+                return null;
+            });
+            Future<?> cleaner = threads.submit((Callable<Void>) () -> {
+                while (!writer.isDone()) {
+                    log.deleteOld(0);
+                }
+                return null;
+            });
+            Future<?> reader = threads.submit((Callable<Void>) () -> {
+                for (long next = 0; next < 5000; ) {
+                    PartitionLog.Slice slice = log.read(next, 1000, true);
+                    if (slice == null) {
+                        // 읽기 전에 지워짐
+                        assertTrue(log.startOffset() > next);
+                        next = log.startOffset();
+                        continue;
+                    }
+                    for (RecordBatch batch = RecordBatch.next(slice.records()); batch != null;
+                         batch = RecordBatch.next(slice.records())) {
+                        assertTrue(batch.intact());
+                        assertEquals(next, batch.baseOffset());
+                        next = batch.lastOffset() + 1;
+                    }
+                }
+                return null;
+            });
+            writer.get();
+            cleaner.get();
+            reader.get();
+        }
+        assertTrue(log.startOffset() > 0);
+        reopen(0);
+        assertEquals(between(log.startOffset(), 5000), readAll());
     }
 }

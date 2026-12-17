@@ -37,7 +37,8 @@ class OptionsTest {
     void 잘못된_값은_거절(@TempDir Path data) throws IOException {
         for (String[] args : new String[][] {
                 {"--nope"}, {"--port"}, {"--port", "70000"}, {"--port", "x"}, {"--topic", "a:0"},
-                {"--topic", "a", "--topic", "a:2"}, {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"}}) {
+                {"--topic", "a", "--topic", "a:2"}, {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
+                {"--log-segment-bytes", "1048575"}, {"--log-retention-ms", "0"}, {"--log-retention-bytes", "-2"}}) {
             assertThrows(Options.Invalid.class, () -> Options.parse(args), String.join(" ", args));
         }
         try (MetadataLog metadata = MetadataLog.open(data)) {

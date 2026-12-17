@@ -22,6 +22,11 @@ public final class Main {
               --auto-create-topics-enable true|false  없는 토픽을 물으면 자동 생성 (기본 true)
               --node-id <번호>           브로커 번호 (기본 1)
               --log-dir <폴더>           토픽과 메시지를 저장할 폴더 (기본 data)
+              --log-segment-bytes <크기>  파일 하나의 최대 크기, 넘으면 새 파일로 (기본 1073741824)
+              --log-roll-ms <시간>       크기가 안 차도 새 파일로 넘어가는 시간 (기본 604800000)
+              --log-retention-bytes <크기>  파티션마다 남길 크기, -1 은 무제한 (기본 -1)
+              --log-retention-ms <시간>  메시지를 남길 시간, -1 은 무제한 (기본 604800000)
+              --log-retention-check-interval-ms <시간>  지울 파일을 찾는 간격 (기본 300000)
               --dashboard-port <번호>    대시보드 포트 (기본 8080)
               --dashboard-bind <주소>    대시보드 리슨 주소 (기본 127.0.0.1)
               --no-dashboard             대시보드 없이 실행

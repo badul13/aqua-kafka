@@ -24,7 +24,7 @@ final class ProduceHandler {
     private static final int TOPIC_ID_VERSION = 13;
     /** 거절이어도 로그의 시작 오프셋을 알려 주지 않는 사유 (ReplicaManager.appendToLocalLog) */
     private static final Set<ErrorCode> WITHOUT_START_OFFSET = Set.of(ErrorCode.CORRUPT_MESSAGE,
-            ErrorCode.MESSAGE_TOO_LARGE);
+            ErrorCode.MESSAGE_TOO_LARGE, ErrorCode.RECORD_LIST_TOO_LARGE);
 
     /** @param message 응답에 실을 문구 - 없으면 null */
     private record Refusal(ErrorCode error, String message) {
@@ -98,9 +98,10 @@ final class ProduceHandler {
         try {
             PartitionLog.Appended appended = partition.log().append(batch, partition.leaderEpoch());
             return new Struct().error(ErrorCode.NONE).set("BaseOffset", appended.baseOffset())
-                    .set("LogAppendTimeMs", appended.logAppendTime()).set("LogStartOffset", 0L);
+                    .set("LogAppendTimeMs", appended.logAppendTime())
+                    .set("LogStartOffset", partition.log().startOffset());
         } catch (BatchRejected e) {
-            return rejected(e);
+            return rejected(e, partition.log().startOffset());
         } catch (IOException e) {
             topic.logFailure(partition, "쓰기", e);
             return failed(ErrorCode.KAFKA_STORAGE_ERROR);
@@ -111,10 +112,10 @@ final class ProduceHandler {
         return new Struct().error(error).set("BaseOffset", -1L);
     }
 
-    private static Struct rejected(BatchRejected e) {
+    private static Struct rejected(BatchRejected e, long startOffset) {
         Struct result = failed(e.error());
         if (!WITHOUT_START_OFFSET.contains(e.error())) {
-            result.set("LogStartOffset", 0L);
+            result.set("LogStartOffset", startOffset);
         }
         if (!e.recordErrors().isEmpty()) {
             // 문구는 레코드마다 사유가 있을 때만

@@ -24,5 +24,5 @@ export function bytes(value: number): string {
 }
 
 export function messageCount(topic: Topic): number {
-  return topic.partitions.reduce((sum, partition) => sum + partition.endOffset, 0)
+  return topic.partitions.reduce((sum, partition) => sum + partition.endOffset - partition.startOffset, 0)
 }

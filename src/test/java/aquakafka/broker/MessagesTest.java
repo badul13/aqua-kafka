@@ -6,6 +6,7 @@ import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.Batches;
+import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -34,13 +36,14 @@ class MessagesTest {
 
     @TempDir
     private Path data;
+    private LogConfig config = LogConfig.DEFAULT;
     private Topics topics;
     private Broker broker;
 
     @BeforeEach
     void open() throws IOException {
         MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 2, metadata);
+        topics = new Topics(1, 2, metadata, config);
         broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, true), topics, metadata);
         if (!topics.contains("t")) {
             topics.create("t", 2);
@@ -142,5 +145,32 @@ class MessagesTest {
         long[] ids = new long[3];
         Arrays.setAll(ids, i -> send(Api.INIT_PRODUCER_ID, 4, request).join().int64("ProducerId"));
         assertEquals(3, Arrays.stream(ids).distinct().count());
+    }
+
+    @Test
+    void 읽던_파일이_차면_최소_크기를_더_기다리지_않음() throws IOException {
+        ByteBuffer batch = Batches.of(1, "hello");
+        topics.close();
+        config = new LogConfig(batch.capacity() * 2, 1000, -1, -1, 300_000, 4096);
+        open();
+        produce(0, batch);
+        CompletableFuture<Struct> waiting = fetch(FOREVER, 1 << 20, 0);
+        produce(0, batch);
+        assertFalse(waiting.isDone());
+        produce(0, batch);
+        assertEquals(List.of(batch.capacity() * 2), sizes(waiting.join()));
+    }
+
+    @Test
+    void 정상_종료_표시는_쓰는_동안에는_없음() throws IOException {
+        Path marker = data.resolve(".kafka_cleanshutdown");
+        assertFalse(Files.exists(marker));
+        produce(1, Batches.of(1, "hello"));
+        topics.close();
+        assertTrue(Files.exists(marker));
+        assertEquals(List.of("0", "2", "t 0 0", "t 1 1"),
+                Files.readAllLines(data.resolve("recovery-point-offset-checkpoint")));
+        open();
+        assertFalse(Files.exists(marker));
     }
 }

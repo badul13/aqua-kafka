@@ -54,7 +54,7 @@ function TopicView({
           <li key={partition.index}>
             <span className="index">{partition.index}</span>
             <span className="log" />
-            <span className="count">{partition.endOffset.toLocaleString()}</span>
+            <span className="count">{(partition.endOffset - partition.startOffset).toLocaleString()}</span>
           </li>
         ))}
       </ol>

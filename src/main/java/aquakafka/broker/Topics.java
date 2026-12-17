@@ -2,8 +2,9 @@ package aquakafka.broker;
 
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Uuids;
+import aquakafka.storage.LogConfig;
+import aquakafka.storage.LogManager;
 import aquakafka.storage.MetadataLog;
-import aquakafka.storage.PartitionLog;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -26,14 +27,16 @@ public final class Topics implements AutoCloseable {
     private final int nodeId;
     private final int defaultPartitions;
     private final MetadataLog metadata;
+    private final LogManager logs;
     private final Map<String, Topic> byName = new ConcurrentSkipListMap<>();
     private final Map<UUID, Topic> byId = new ConcurrentHashMap<>();
 
     /** 저장된 토픽과 메시지까지 불러옴 */
-    public Topics(int nodeId, int defaultPartitions, MetadataLog metadata) throws IOException {
+    public Topics(int nodeId, int defaultPartitions, MetadataLog metadata, LogConfig config) throws IOException {
         this.nodeId = nodeId;
         this.defaultPartitions = defaultPartitions;
         this.metadata = metadata;
+        logs = new LogManager(metadata.directory(), config);
         for (MetadataLog.TopicEntry entry : metadata.topics()) {
             put(open(entry));
         }
@@ -43,7 +46,7 @@ public final class Topics implements AutoCloseable {
         List<Topic.Partition> partitions = new ArrayList<>(entry.partitions());
         for (int i = 0; i < entry.partitions(); i++) {
             partitions.add(new Topic.Partition(i, nodeId, 0, List.of(nodeId), List.of(nodeId),
-                    PartitionLog.open(metadata.directory(), entry.name(), i)));
+                    logs.open(entry.name(), i)));
         }
         return new Topic(entry.name(), entry.id(), entry.createdAt(), List.copyOf(partitions));
     }
@@ -195,6 +198,7 @@ public final class Topics implements AutoCloseable {
     private void put(Topic topic) {
         byName.put(topic.name(), topic);
         byId.put(topic.id(), topic);
+        topic.partitions().forEach(partition -> logs.add(partition.log()));
     }
 
     /**
@@ -207,18 +211,10 @@ public final class Topics implements AutoCloseable {
         add(plan(name, partitions, 1));
     }
 
-    /** 데이터 폴더까지 닫음 - 하나가 실패해도 나머지는 마저 */
+    /** 데이터 폴더까지 닫음 */
     @Override
     public void close() {
-        for (Topic topic : byName.values()) {
-            for (Topic.Partition partition : topic.partitions()) {
-                try {
-                    partition.log().close();
-                } catch (IOException e) {
-                    topic.logFailure(partition, "닫기", e);
-                }
-            }
-        }
+        logs.close();
         try {
             metadata.close();
         } catch (IOException e) {

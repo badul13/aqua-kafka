@@ -75,7 +75,8 @@ final class ListOffsetsHandler {
         return switch (spec) {
             case null -> log.firstSince(timestamp);
             case LATEST -> new PartitionLog.TimestampOffset(-1, log.endOffset(), partition.leaderEpoch());
-            case EARLIEST, EARLIEST_LOCAL -> new PartitionLog.TimestampOffset(-1, 0, partition.leaderEpoch());
+            case EARLIEST, EARLIEST_LOCAL ->
+                    new PartitionLog.TimestampOffset(-1, log.startOffset(), partition.leaderEpoch());
             case MAX_TIMESTAMP -> log.latest();
             case LATEST_TIERED, EARLIEST_PENDING_UPLOAD -> null; // 원격 저장소용 값
         };

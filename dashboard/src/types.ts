@@ -22,7 +22,9 @@ export interface Partition {
   epoch: number
   replicas: number[]
   isr: number[]
-  /** 다음 메시지가 받을 번호 - 지금은 지우는 일이 없어 메시지 수와 같음 */
+  /** 남아 있는 가장 오래된 메시지의 번호 */
+  startOffset: number
+  /** 다음 메시지가 받을 번호 */
   endOffset: number
 }
 
