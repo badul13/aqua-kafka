@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * 메시지 읽기 - 원하는 양이 안 모였으면 새 메시지나 제한 시간까지 응답 보류 (KafkaApis.handleFetchRequest, DelayedFetch)
@@ -34,6 +35,10 @@ final class FetchHandler {
     }
 
     private record Wanted(Target target, Topic topic, Topic.Partition partition, Struct request) {
+
+        ReadPosition position() {
+            return new ReadPosition(topic.name(), partition.index(), request.int64("FetchOffset"));
+        }
     }
 
     /** @param position 읽기 시작한 자리 - 오류면 null */
@@ -54,13 +59,15 @@ final class FetchHandler {
         this.topics = topics;
     }
 
-    CompletableFuture<Struct> handle(Struct body) {
+    /** @param reading 읽으려는 자리를 받을 곳 */
+    CompletableFuture<Struct> handle(Struct body, Consumer<List<ReadPosition>> reading) {
         int epoch = body.int32("SessionEpoch");
         if (epoch != INITIAL_EPOCH && epoch != FINAL_EPOCH) {
             return CompletableFuture.completedFuture(new Struct().error(ErrorCode.FETCH_SESSION_ID_NOT_FOUND));
         }
         Map<Target, Struct> unknown = new LinkedHashMap<>();
         List<Wanted> wanted = locate(body, unknown);
+        reading.accept(wanted.stream().map(Wanted::position).toList());
         int maxBytes = Math.min(body.int32("MaxBytes"), MAX_BYTES);
         int minBytes = Math.min(body.int32("MinBytes"), maxBytes);
         boolean committedOnly = body.int8("IsolationLevel") == READ_COMMITTED;

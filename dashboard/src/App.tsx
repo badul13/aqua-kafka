@@ -5,6 +5,7 @@ import { Inside } from './components/Inside'
 import { Links } from './components/Links'
 import { Topics } from './components/Topics'
 import { messageCount } from './format'
+import { toReaders } from './readers'
 import { toTalks } from './talks'
 import type { Connection, Entry, Item, Topic } from './types'
 import { useStream } from './useStream'
@@ -37,6 +38,7 @@ export default function App() {
 
   const topics = useMemo(() => inOrder(state?.topics ?? NO_TOPICS), [state?.topics])
   const colors = useMemo(() => lineColors(topics), [topics])
+  const readers = useMemo(() => toReaders(connections), [connections])
   const partitions = topics.reduce((sum, topic) => sum + topic.partitions.length, 0)
   const messages = topics.reduce((sum, topic) => sum + messageCount(topic), 0)
 
@@ -154,7 +156,7 @@ export default function App() {
           )}
         </div>
         <div className="topics scroll">
-          <Topics topics={topics} colors={colors} onHover={setHovered} />
+          <Topics topics={topics} readers={readers} colors={colors} onHover={setHovered} />
           {topics.length === 0 && <p className="none">토픽 없음</p>}
         </div>
         {shown && (

@@ -35,6 +35,14 @@ export interface Topic {
   partitions: Partition[]
 }
 
+/** 접속 하나가 읽고 있는 파티션 */
+export interface Read {
+  topic: string
+  partition: number
+  /** 다음에 읽을 오프셋 - 그 앞까지는 받아 감 */
+  offset: number
+}
+
 export interface Connection {
   id: number
   remote: string
@@ -42,6 +50,7 @@ export interface Connection {
   client: string
   software: string
   requests: number
+  reads: Read[]
 }
 
 export interface State {

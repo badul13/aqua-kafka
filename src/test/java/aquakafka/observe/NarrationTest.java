@@ -41,7 +41,7 @@ class NarrationTest {
 
     private Narration tell(Api api, int version, Struct request) {
         RequestHeader header = new RequestHeader(api, version, 1, "");
-        return Narration.of(header, request, broker.handle(header, request).join(), topics::nameOf);
+        return Narration.of(header, request, broker.handle(header, request, positions -> { }).join(), topics::nameOf);
     }
 
     private Narration create(boolean check, String... names) {

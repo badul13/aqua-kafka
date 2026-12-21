@@ -68,7 +68,8 @@ class BrokerTest {
 
     private List<Struct> create(boolean validateOnly, Struct... requested) {
         return broker.handle(new RequestHeader(Api.CREATE_TOPICS, 7, 1, ""), new Struct()
-                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly)).join().structs("Topics");
+                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly), positions -> { })
+                .join().structs("Topics");
     }
 
     private void assertRejected(ErrorCode error, String message, Struct requested) {
@@ -84,7 +85,7 @@ class BrokerTest {
     private static Struct metadata(Broker broker, int version, boolean create, List<Struct> requested) {
         return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set("Topics", requested)
                 .set("AllowAutoTopicCreation", create).set("IncludeTopicAuthorizedOperations", false)
-                .set("IncludeClusterAuthorizedOperations", false)).join();
+                .set("IncludeClusterAuthorizedOperations", false), positions -> { }).join();
     }
 
     private static List<String> names(Struct response) {
@@ -220,7 +221,7 @@ class BrokerTest {
 
     @Test
     void 모르는_ApiVersions_버전에는_자기_범위만() {
-        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null).join();
+        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null, positions -> { }).join();
         assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16("ErrorCode"));
         assertEquals(1, response.structs("ApiKeys").size());
         assertEquals(18, response.structs("ApiKeys").getFirst().int16("ApiKey"));

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** 요청 본문 → 응답 본문 - 규칙은 KafkaApis·ControllerApis (4.3.0), 처리 스레드 여럿이 동시에 호출 */
@@ -64,13 +65,15 @@ public final class Broker {
     }
 
     /**
-     * @param body 해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @param body    해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @param reading Fetch 가 읽으려는 자리를 받을 곳 - 새 메시지를 기다리기 전에 호출
      * @return 새 메시지를 기다리는 Fetch 만 나중에 끝남 - 처리 스레드를 붙잡지 않음
      */
-    public CompletableFuture<Struct> handle(RequestHeader header, Struct body) {
+    public CompletableFuture<Struct> handle(RequestHeader header, Struct body,
+                                            Consumer<List<ReadPosition>> reading) {
         return switch (header.api()) {
             case PRODUCE -> completedFuture(produce.handle(header, body));
-            case FETCH -> fetch.handle(body);
+            case FETCH -> fetch.handle(body, reading);
             case LIST_OFFSETS -> completedFuture(listOffsets.handle(header.version(), body));
             case METADATA -> completedFuture(metadata(header.version(), body));
             case API_VERSIONS -> completedFuture(apiVersions(header, body));

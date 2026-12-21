@@ -1,12 +1,15 @@
 package aquakafka.network;
 
 import aquakafka.broker.Broker;
+import aquakafka.broker.ReadPosition;
 import aquakafka.broker.Topics;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Event;
 import aquakafka.observe.Recorder;
+import aquakafka.storage.Batches;
 import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
+import aquakafka.storage.RecordBatch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -189,6 +192,26 @@ class SocketServerTest {
             for (Socket socket : waiting) {
                 socket.close();
             }
+        }
+    }
+
+    @Test
+    void 새_메시지를_기다리는_동안에도_읽는_위치가_보임() throws Exception {
+        topics.create("t", 1);
+        topics.all().getFirst().partitions().getFirst().log().append(RecordBatch.next(Batches.of(1, "a", "b", "c")), 0);
+        // Fetch v4 - 60초, 최소 1바이트, t 의 파티션 0 을 오프셋 3부터, 없는 파티션 7
+        byte[] wait = HexFormat.of().parseHex("ffffffff" + "0000ea60" + "00000001" + "00100000" + "00"
+                + "00000001" + "000174" + "00000002" + "00000000" + "0000000000000003" + "00100000"
+                + "00000007" + "0000000000000000" + "00100000");
+        try (Socket socket = connect()) {
+            socket.getOutputStream().write(frame(1, 4, 1, wait));
+            List<ReadPosition> reads = List.of();
+            while (reads.isEmpty()) {
+                Thread.sleep(5);
+                reads = server.connections().stream().flatMap(one -> one.reads().stream()).toList();
+            }
+            assertEquals(List.of(new ReadPosition("t", 0, 3)), reads);
+            assertEquals(0, recorder.exchanges());
         }
     }
 

@@ -56,7 +56,7 @@ class MessagesTest {
     }
 
     private CompletableFuture<Struct> send(Api api, int version, Struct body) {
-        return broker.handle(new RequestHeader(api, version, 1, "c"), body);
+        return broker.handle(new RequestHeader(api, version, 1, "c"), body, positions -> { });
     }
 
     private Struct produce(int partition, ByteBuffer records) {

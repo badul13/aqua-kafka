@@ -35,7 +35,8 @@ final class RequestHandler implements Runnable {
 
     private void handle(Request request) {
         try {
-            broker.handle(request.header(), request.body())
+            broker.handle(request.header(), request.body(),
+                            positions -> request.connection().reads.asked(positions, System.nanoTime()))
                     .thenAccept(result -> respond(request, result))
                     .exceptionally(e -> {
                         fail(request, e);

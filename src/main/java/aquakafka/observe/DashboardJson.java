@@ -1,6 +1,7 @@
 package aquakafka.observe;
 
 import aquakafka.broker.Broker;
+import aquakafka.broker.ReadPosition;
 import aquakafka.broker.Topic;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.Dissection;
@@ -61,6 +62,17 @@ final class DashboardJson {
             Json.field(out, "client", connection.client());
             Json.field(out, "software", connection.software());
             Json.field(out, "requests", connection.requests());
+            Json.name(out, "reads");
+            out.append('[');
+            for (ReadPosition read : connection.reads()) {
+                Json.separate(out);
+                out.append('{');
+                Json.field(out, "topic", read.topic());
+                Json.field(out, "partition", read.partition());
+                Json.field(out, "offset", read.offset());
+                out.append('}');
+            }
+            out.append(']');
             out.append('}');
         }
         return out.append("]}").toString();

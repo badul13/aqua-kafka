@@ -26,6 +26,7 @@ final class Connection {
     volatile int requests;
     volatile String client = "";
     volatile String software = "";
+    final ReadPositions reads = new ReadPositions();
 
     private final long openedAt = System.currentTimeMillis();
     private byte[] frame = new byte[4];
@@ -41,7 +42,7 @@ final class Connection {
     }
 
     ConnectionInfo info() {
-        return new ConnectionInfo(id, remote, openedAt, client, software, requests);
+        return new ConnectionInfo(id, remote, openedAt, client, software, requests, reads.all());
     }
 
     /** 요청 하나가 다 모이면 길이 4바이트 포함 전체, 아직이면 null */

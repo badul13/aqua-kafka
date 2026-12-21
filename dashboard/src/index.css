@@ -205,6 +205,10 @@ button.follow:hover {
   color: var(--soft);
 }
 
+.client h3 > * {
+  flex: none;
+}
+
 .client h3.live {
   color: var(--ink);
 }
@@ -453,7 +457,7 @@ button.follow {
   color: var(--soft);
 }
 
-/* 토픽 - 파티션 한 줄이 메시지가 쌓일 빈 칸들 */
+/* 토픽 - 파티션 한 줄에 메시지 하나가 한 칸 */
 
 .topics {
   grid-column: 5;
@@ -492,33 +496,44 @@ button.follow {
 }
 
 .topic li {
-  display: flex;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 64px;
+  column-gap: 8px;
   align-items: center;
-  gap: 8px;
-  height: 22px;
+  padding: 2px 0;
 }
 
 .index {
-  width: 22px;
-  flex: none;
   font-size: 12px;
   text-align: right;
   color: var(--soft);
 }
 
 .count {
-  flex: none;
-  min-width: 24px;
   font-size: 12px;
   text-align: right;
   color: var(--soft);
 }
 
 .log {
-  --cell: 24px;
-  flex: 1;
+  /* useCells.ts 의 CELL 과 같게 */
+  --cell: 12px;
+  position: relative;
   height: 18px;
+  overflow: hidden;
   border-left: 2px solid var(--line);
+}
+
+/* 앞쪽이 줄 밖으로 밀려남 */
+.log.cut {
+  border-left-style: dotted;
+}
+
+/* 메시지가 쌓일 빈 칸 */
+.log::before {
+  content: '';
+  position: absolute;
+  inset: 0;
   background:
     linear-gradient(var(--hair), var(--hair)) top / 100% 1px no-repeat,
     linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat,
@@ -526,6 +541,80 @@ button.follow {
     var(--surface);
   /* 끝없이 이어지는 줄 - 오른쪽으로 갈수록 사라짐 */
   mask-image: linear-gradient(90deg, #000 35%, transparent);
+}
+
+/* 쌓인 메시지 - 마지막 칸만 진하게 */
+.stored {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 calc(var(--cell) - 1px), var(--surface) 0 var(--cell)),
+    linear-gradient(var(--line), var(--line)) right / var(--cell) 100% no-repeat,
+    color-mix(in srgb, var(--line) 45%, var(--surface));
+  transition: width 0.12s linear;
+}
+
+/* 소비자 - 위 칸과 줄을 맞춘 선이 읽은 데까지 */
+
+.reader {
+  position: relative;
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 0 2px 2px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.read {
+  position: absolute;
+  top: 3px;
+  left: 2px;
+  height: 2px;
+  background: var(--ink);
+  transition: width 0.12s linear;
+}
+
+/* 다음에 읽을 자리 */
+.read::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -1px;
+  width: 2px;
+  height: 8px;
+  background: var(--ink);
+}
+
+/* 줄에 보이는 칸보다 앞쪽을 읽는 중 */
+.before {
+  position: absolute;
+  top: 0;
+  left: 2px;
+  fill: var(--ink);
+}
+
+.reader-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader .note {
+  flex: none;
+}
+
+.left {
+  flex: none;
+  margin-left: auto;
+  color: var(--soft);
+}
+
+.left.behind {
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .topic .more {
