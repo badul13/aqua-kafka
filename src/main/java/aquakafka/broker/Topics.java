@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Consumer;
 
 /**
  * 토픽 목록 - 데이터 폴더에 저장, 재시작하면 이어서
@@ -24,18 +25,24 @@ import java.util.concurrent.ConcurrentSkipListMap;
  */
 public final class Topics implements AutoCloseable {
 
+    /** offsets.topic.segment.bytes 기본값 */
+    private static final int OFFSETS_SEGMENT_BYTES = 100 * 1024 * 1024;
+
     private final int nodeId;
     private final int defaultPartitions;
+    private final LogConfig config;
     private final MetadataLog metadata;
     private final LogManager logs;
     private final Map<String, Topic> byName = new ConcurrentSkipListMap<>();
     private final Map<UUID, Topic> byId = new ConcurrentHashMap<>();
+    private Consumer<Topic> watcher = topic -> { };
 
     /** 저장된 토픽과 메시지까지 불러옴 */
     public Topics(int nodeId, int defaultPartitions, MetadataLog metadata, LogConfig config) throws IOException {
         this.nodeId = nodeId;
         this.defaultPartitions = defaultPartitions;
         this.metadata = metadata;
+        this.config = config;
         logs = new LogManager(metadata.directory(), config);
         for (MetadataLog.TopicEntry entry : metadata.topics()) {
             put(open(entry));
@@ -43,10 +50,13 @@ public final class Topics implements AutoCloseable {
     }
 
     private Topic open(MetadataLog.TopicEntry entry) throws IOException {
+        // 오래된 그룹 기록도 나중 기록이 없으면 지금 상태 - 크기나 시간으로 지우면 안 됨
+        LogConfig own = entry.name().equals(TopicNames.CONSUMER_OFFSETS) ? config.keepingAll(OFFSETS_SEGMENT_BYTES)
+                : config;
         List<Topic.Partition> partitions = new ArrayList<>(entry.partitions());
         for (int i = 0; i < entry.partitions(); i++) {
             partitions.add(new Topic.Partition(i, nodeId, 0, List.of(nodeId), List.of(nodeId),
-                    logs.open(entry.name(), i)));
+                    logs.open(entry.name(), i, own)));
         }
         return new Topic(entry.name(), entry.id(), entry.createdAt(), List.copyOf(partitions));
     }
@@ -192,7 +202,14 @@ public final class Topics implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        watcher.accept(topic);
         put(topic);
+    }
+
+    /** 이미 있는 토픽도, 앞으로 생기는 토픽도 하나씩 - 새 토픽은 목록에 보이기 전에 */
+    synchronized void watch(Consumer<Topic> watcher) {
+        this.watcher = watcher;
+        all().forEach(watcher);
     }
 
     private void put(Topic topic) {

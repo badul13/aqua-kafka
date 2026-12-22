@@ -2,6 +2,9 @@ package aquakafka.broker;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
+import aquakafka.group.GroupConfig;
+import aquakafka.group.GroupCoordinator;
+import aquakafka.group.GroupInfo;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
@@ -24,7 +27,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** 요청 본문 → 응답 본문 - 규칙은 KafkaApis·ControllerApis (4.3.0), 처리 스레드 여럿이 동시에 호출 */
-public final class Broker {
+public final class Broker implements AutoCloseable {
 
     /**
      * @param host 클라이언트에게 알려 주는 주소 - 첫 접속 뒤에는 이 주소로 다시 접속
@@ -37,8 +40,11 @@ public final class Broker {
     /** 권한 검사 없음 - 가능한 동작 전부, AclOperation 번호 자리의 비트 (AclEntry.supportedOperations) */
     private static final int TOPIC_OPERATIONS = bits(3, 4, 5, 6, 7, 8, 10, 11);
     private static final int CLUSTER_OPERATIONS = bits(5, 7, 8, 9, 10, 11, 12);
+    private static final int GROUP_OPERATIONS = bits(3, 6, 8, 10, 11);
 
     private static final int MAX_PARTITIONS_PER_REQUEST = 10_000;
+    /** 한 요청으로 여러 멤버를 빼는 첫 버전 */
+    private static final int LEAVE_MANY_VERSION = 3;
 
     private final Config config;
     private final Topics topics;
@@ -46,14 +52,24 @@ public final class Broker {
     private final ProduceHandler produce;
     private final FetchHandler fetch;
     private final ListOffsetsHandler listOffsets;
+    private final GroupCoordinator groups;
+    private final GroupHandler groupHandler;
 
-    public Broker(Config config, Topics topics, MetadataLog metadata) {
+    /** 저장된 그룹까지 불러옴 */
+    public Broker(Config config, Topics topics, MetadataLog metadata, GroupConfig groupConfig) {
         this.config = config;
         this.topics = topics;
         this.metadata = metadata;
         produce = new ProduceHandler(topics);
         fetch = new FetchHandler(topics);
         listOffsets = new ListOffsetsHandler(topics);
+        groups = new GroupCoordinator(groupConfig);
+        groupHandler = new GroupHandler(config, topics, groups);
+        topics.watch(topic -> {
+            if (topic.name().equals(TopicNames.CONSUMER_OFFSETS)) {
+                groups.open(topic.partitions().stream().map(Topic.Partition::log).toList());
+            }
+        });
     }
 
     public Config config() {
@@ -64,22 +80,68 @@ public final class Broker {
         return topics;
     }
 
+    /** 컨슈머 그룹의 지금 모습 - 이름순 */
+    public List<GroupInfo> groups() {
+        return groups.groups();
+    }
+
+    /** 그룹의 시간 재기를 멈춤 - 토픽은 연 쪽에서 닫음 */
+    @Override
+    public void close() {
+        groups.close();
+    }
+
     /**
-     * @param body    해석한 본문 - 모르는 버전의 ApiVersions 면 null
-     * @param reading Fetch 가 읽으려는 자리를 받을 곳 - 새 메시지를 기다리기 전에 호출
-     * @return 새 메시지를 기다리는 Fetch 만 나중에 끝남 - 처리 스레드를 붙잡지 않음
+     * @param body       해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @param clientHost 요청을 보낸 주소 - "/127.0.0.1" 모양
+     * @param reading    Fetch 가 읽으려는 자리를 받을 곳 - 새 메시지를 기다리기 전에 호출
+     * @return 새 메시지나 다른 멤버를 기다리는 요청만 나중에 끝남 - 처리 스레드를 붙잡지 않음
      */
-    public CompletableFuture<Struct> handle(RequestHeader header, Struct body,
+    public CompletableFuture<Struct> handle(RequestHeader header, Struct body, String clientHost,
                                             Consumer<List<ReadPosition>> reading) {
+        int version = header.version();
         return switch (header.api()) {
             case PRODUCE -> completedFuture(produce.handle(header, body));
             case FETCH -> fetch.handle(body, reading);
-            case LIST_OFFSETS -> completedFuture(listOffsets.handle(header.version(), body));
-            case METADATA -> completedFuture(metadata(header.version(), body));
+            case LIST_OFFSETS -> completedFuture(listOffsets.handle(version, body));
+            case METADATA -> completedFuture(metadata(version, body));
             case API_VERSIONS -> completedFuture(apiVersions(header, body));
             case CREATE_TOPICS -> completedFuture(createTopics(body));
             case INIT_PRODUCER_ID -> completedFuture(initProducerId(body));
+            case FIND_COORDINATOR -> completedFuture(groupHandler.findCoordinator(version, body));
+            case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);
+            case SYNC_GROUP -> groups.sync(version, body);
+            case HEARTBEAT -> completedFuture(groups.heartbeat(body));
+            case LEAVE_GROUP -> completedFuture(leaveGroup(version, body));
+            case OFFSET_COMMIT -> completedFuture(groupHandler.commit(version, body));
+            case OFFSET_FETCH -> completedFuture(groupHandler.fetch(version, body));
+            case OFFSET_DELETE -> completedFuture(groupHandler.delete(body));
+            case DESCRIBE_GROUPS -> completedFuture(describeGroups(version, body));
+            case LIST_GROUPS -> completedFuture(new Struct().error(ErrorCode.NONE)
+                    .set("Groups", groups.list(body.strings("StatesFilter"), body.strings("TypesFilter"))));
+            case DELETE_GROUPS -> completedFuture(new Struct()
+                    .set("Results", groups.deleteGroups(body.strings("GroupsNames"))));
         };
+    }
+
+    /** 옛 버전은 멤버 하나 - 그 멤버의 결과가 응답 전체의 결과 */
+    private Struct leaveGroup(int version, Struct body) {
+        if (version >= LEAVE_MANY_VERSION) {
+            return groups.leave(body);
+        }
+        Struct response = groups.leave(new Struct().set("GroupId", body.string("GroupId"))
+                .set("Members", List.of(new Struct().set("MemberId", body.string("MemberId"))
+                        .set("GroupInstanceId", null))));
+        return new Struct().set("ErrorCode", (short) response.firstError());
+    }
+
+    private Struct describeGroups(int version, Struct body) {
+        List<Struct> described = groups.describe(version, body.strings("Groups"));
+        if (body.bool("IncludeAuthorizedOperations")) {
+            described.stream().filter(group -> group.int16("ErrorCode") == 0)
+                    .forEach(group -> group.set("AuthorizedOperations", GROUP_OPERATIONS));
+        }
+        return new Struct().set("Groups", described);
     }
 
     /** acks=0 인 Produce - 클라이언트가 응답을 기다리지 않음 */
@@ -217,7 +279,8 @@ public final class Broker {
             error = ErrorCode.INVALID_TOPIC_EXCEPTION;
         } else if (create) {
             try {
-                topics.create(name, -1);
+                topics.create(name, name.equals(TopicNames.CONSUMER_OFFSETS)
+                        ? groups.config().offsetsPartitions() : -1);
             } catch (Topic.Rejected ignored) {
                 // 비슷한 이름과 겹침 - 응답은 그대로 (AutoTopicCreationManager)
             }

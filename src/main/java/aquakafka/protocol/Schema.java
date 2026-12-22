@@ -9,7 +9,7 @@ import java.util.List;
  */
 public record Schema(String name, Versions flexible, List<Field> fields) {
 
-    static Schema of(String name, String flexible, Field... fields) {
+    public static Schema of(String name, String flexible, Field... fields) {
         return new Schema(name, Versions.of(flexible), List.of(fields));
     }
 }

@@ -47,7 +47,7 @@ public final class Recorder {
         add(new Event.Exchange(nextSeq++, at, connection, header.api().key(), header.api().label(), header.version(),
                 header.correlationId(), header.clientId(), nanos, cut(request), request.length, cut(response),
                 response.length, result.firstError(), null, emptyFetches,
-                Narration.of(header, body, result, topicNames)));
+                Narration.of(header, body, result, false, topicNames)));
     }
 
     /** 기다리는 소비자는 0.5초마다 반복 - 마지막 하나만 남겨 다른 요청이 밀려나지 않게 */

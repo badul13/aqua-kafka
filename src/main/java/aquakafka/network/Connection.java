@@ -5,6 +5,7 @@ import aquakafka.protocol.InvalidRequestException;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.util.Arrays;
@@ -21,6 +22,8 @@ final class Connection {
     final int id;
     final SocketChannel channel;
     final String remote;
+    /** "/127.0.0.1" 모양 - 그룹 멤버 정보에 남는 주소 */
+    final String host;
     long lastActive = System.nanoTime();
     /** 화면 스레드도 읽음 */
     volatile int requests;
@@ -35,10 +38,11 @@ final class Connection {
     private int frameSize = UNKNOWN;
     private ByteBuffer out;
 
-    Connection(int id, SocketChannel channel, String remote) {
+    Connection(int id, SocketChannel channel, InetSocketAddress remote) {
         this.id = id;
         this.channel = channel;
-        this.remote = remote;
+        this.remote = remote.getAddress().getHostAddress() + ":" + remote.getPort();
+        host = remote.getAddress().toString();
     }
 
     ConnectionInfo info() {

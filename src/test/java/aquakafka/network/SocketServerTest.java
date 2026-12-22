@@ -3,6 +3,7 @@ package aquakafka.network;
 import aquakafka.broker.Broker;
 import aquakafka.broker.ReadPosition;
 import aquakafka.broker.Topics;
+import aquakafka.group.GroupConfig;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Event;
 import aquakafka.observe.Recorder;
@@ -52,7 +53,8 @@ class SocketServerTest {
         MetadataLog metadata = MetadataLog.open(data);
         topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
         server = new SocketServer("127.0.0.1", 0, recorder);
-        broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics, metadata);
+        broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics, metadata,
+                new GroupConfig(1, 0, 6_000, 60_000, 10, 60_000, 60_000));
         server.start(broker);
     }
 

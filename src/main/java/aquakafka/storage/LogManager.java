@@ -84,7 +84,7 @@ public final class LogManager implements AutoCloseable {
     }
 
     /** 뒤에서 하는 일에는 add 한 뒤부터 포함 - 만들기를 검사만 하는 토픽도 열어 보므로 */
-    public PartitionLog open(String topic, int partition) throws IOException {
+    public PartitionLog open(String topic, int partition, LogConfig config) throws IOException {
         String name = topic + "-" + partition;
         return PartitionLog.open(directory.resolve(name), config,
                 cleanShutdown ? Long.MAX_VALUE : recoveryPoints.getOrDefault(name, 0L), background);

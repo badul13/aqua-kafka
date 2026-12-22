@@ -1,11 +1,15 @@
 package aquakafka.storage;
 
 import aquakafka.protocol.BatchFormat;
+import aquakafka.protocol.ByteWriter;
 import aquakafka.protocol.ErrorCode;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.zip.CRC32C;
 
 /** 레코드 배치 하나 - 클라이언트가 보낸 모양 그대로 파일에 저장 (DefaultRecordBatch, magic 2) */
@@ -70,6 +74,59 @@ public final class RecordBatch {
         RecordBatch batch = new RecordBatch(in.slice(start, BatchFormat.PREFIX_SIZE + length));
         in.position(start + BatchFormat.PREFIX_SIZE + length);
         return batch;
+    }
+
+    /** 브로커가 직접 쓰는 배치 - 압축 없음, 시각은 모두 같음 (MemoryRecordsBuilder) */
+    public static RecordBatch of(long timestamp, List<KeyValue> records) {
+        ByteWriter body = new ByteWriter();
+        for (int i = 0; i < records.size(); i++) {
+            ByteWriter record = new ByteWriter();
+            record.int8(0);
+            record.varint(0);
+            record.varint(i);
+            write(records.get(i).key(), record);
+            write(records.get(i).value(), record);
+            record.varint(0);
+            body.varint(record.size());
+            body.bytes(record.toByteArray());
+        }
+        ByteBuffer buffer = ByteBuffer.allocate(BatchFormat.HEADER_SIZE + body.size());
+        buffer.putInt(LENGTH_AT, buffer.capacity() - BatchFormat.PREFIX_SIZE)
+                .putInt(LEADER_EPOCH_AT, -1)
+                .put(MAGIC_AT, MAGIC)
+                .putInt(LAST_OFFSET_DELTA_AT, records.size() - 1)
+                .putLong(BASE_TIMESTAMP_AT, timestamp)
+                .putLong(MAX_TIMESTAMP_AT, timestamp)
+                .putLong(PRODUCER_ID_AT, -1)
+                .putShort(PRODUCER_EPOCH_AT, (short) -1)
+                .putInt(COUNT_AT, records.size())
+                .put(BatchFormat.HEADER_SIZE, body.toByteArray());
+        RecordBatch batch = new RecordBatch(buffer);
+        buffer.putInt(CRC_AT, batch.checksum());
+        return batch;
+    }
+
+    private static void write(ByteBuffer content, ByteWriter out) {
+        out.varint(content == null ? -1 : content.remaining());
+        if (content != null) {
+            out.bytes(content);
+        }
+    }
+
+    /** @throws IOException 브로커가 풀 수 없는 압축이거나 내용이 깨짐 */
+    public List<KeyValue> records() throws IOException {
+        if (compression() == null || !compression().readable()) {
+            throw new IOException("풀 수 없는 압축");
+        }
+        List<KeyValue> records = new ArrayList<>();
+        try (RecordReader reader = new RecordReader(this, true)) {
+            while (reader.next()) {
+                records.add(reader.content());
+            }
+        } catch (BatchRejected e) {
+            throw new IOException(e.getMessage(), e);
+        }
+        return records;
     }
 
     /** 요청 버퍼를 건드리지 않고 값을 고치기 위한 사본 */
@@ -153,7 +210,8 @@ public final class RecordBatch {
         return (attributes() & TRANSACTIONAL_FLAG) != 0;
     }
 
-    boolean control() {
+    /** 트랜잭션의 끝 표시 - 메시지 아님 */
+    public boolean control() {
         return (attributes() & CONTROL_FLAG) != 0;
     }
 

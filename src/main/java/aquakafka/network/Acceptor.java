@@ -46,8 +46,7 @@ final class Acceptor implements Runnable {
         channel.configureBlocking(false);
         channel.setOption(StandardSocketOptions.TCP_NODELAY, true);
         channel.setOption(StandardSocketOptions.SO_KEEPALIVE, true);
-        InetSocketAddress remote = (InetSocketAddress) channel.getRemoteAddress();
-        return new Connection(nextId++, channel, remote.getAddress().getHostAddress() + ":" + remote.getPort());
+        return new Connection(nextId++, channel, (InetSocketAddress) channel.getRemoteAddress());
     }
 
     /** 자리 있는 다음 스레드로, 전부 찼으면 마지막에 본 스레드에 자리가 날 때까지 대기 */

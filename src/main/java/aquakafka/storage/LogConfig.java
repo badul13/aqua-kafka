@@ -17,4 +17,9 @@ public record LogConfig(int segmentBytes, long rollMillis, long retentionBytes, 
 
     /** Kafka 기본값 */
     public static final LogConfig DEFAULT = new LogConfig(1 << 30, WEEK, -1, WEEK, 300_000, 4096);
+
+    /** 크기로도 시간으로도 지우지 않는 로그 */
+    public LogConfig keepingAll(int segmentBytes) {
+        return new LogConfig(segmentBytes, rollMillis, -1, -1, retentionCheckMillis, indexIntervalBytes);
+    }
 }

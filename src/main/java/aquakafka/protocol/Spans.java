@@ -27,6 +27,10 @@ public class Spans {
         @Override
         void records(ByteBuffer in, int end) {
         }
+
+        @Override
+        void bytes(String field, ByteBuffer in, int end) {
+        }
     };
 
     /**
@@ -76,10 +80,15 @@ public class Spans {
         RecordSpans.read(in, end, this);
     }
 
+    /** 그룹 요청의 bytes 안쪽까지 - 읽히지 않으면 그대로, 위치는 어디로든 옮겨짐 */
+    void bytes(String field, ByteBuffer in, int end) {
+        ConsumerProtocol.read(field, in, end, this);
+    }
+
     private static String show(Object value) {
         return switch (value) {
             case null -> null;
-            case ByteBuffer records -> records.remaining() + " bytes";
+            case ByteBuffer bytes -> bytes.remaining() + " bytes";
             case Struct struct -> null;
             case List<?> list -> Integer.toString(list.size());
             case UUID uuid -> Uuids.text(uuid);

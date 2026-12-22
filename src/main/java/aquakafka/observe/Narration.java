@@ -14,13 +14,19 @@ import java.util.function.Function;
 /**
  * 요청과 응답을 읽히는 말로 - 화면용
  *
+ * @param group   요청이 가리키는 그룹 - 없으면 null
  * @param topics  요청이 가리키는 토픽 이름 - 앞의 몇 개만
  * @param all     모든 토픽을 가리킴 - 이름은 생략
  * @param refused 원하는 답을 못 받음 - 화면에서 구분 표시
  */
-public record Narration(String question, String answer, List<String> topics, boolean all, boolean refused) {
+public record Narration(String question, String answer, String group, List<String> topics, boolean all,
+                        boolean refused) {
 
     static final int MAX_TOPICS = 20;
+
+    Narration(String question, String answer, List<String> topics, boolean all, boolean refused) {
+        this(question, answer, null, topics, all, refused);
+    }
 
     private Narration(String question, String answer, boolean refused) {
         this(question, answer, List.of(), false, refused);
@@ -34,8 +40,12 @@ public record Narration(String question, String answer, List<String> topics, boo
         return new Narration(question, answer, names, false, refused);
     }
 
-    /** @param request 해석한 본문 - 모르는 버전의 ApiVersions 면 null */
-    static Narration of(RequestHeader header, Struct request, Struct response, Function<UUID, String> topicNames) {
+    /**
+     * @param request 해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @param repeated 지난번과 똑같은 요청
+     */
+    static Narration of(RequestHeader header, Struct request, Struct response, boolean repeated,
+                        Function<UUID, String> topicNames) {
         return switch (header.api()) {
             case PRODUCE -> MessageNarration.produce(request, response, topicNames);
             case FETCH -> MessageNarration.fetch(request, response, topicNames);
@@ -46,6 +56,17 @@ public record Narration(String question, String answer, List<String> topics, boo
             case API_VERSIONS -> apiVersions(response);
             case METADATA -> metadata(header.version(), request, response);
             case CREATE_TOPICS -> createTopics(request, response);
+            case FIND_COORDINATOR -> GroupNarration.findCoordinator(request, response);
+            case JOIN_GROUP -> GroupNarration.join(request, response);
+            case SYNC_GROUP -> GroupNarration.sync(request, response);
+            case HEARTBEAT -> GroupNarration.heartbeat(request, response);
+            case LEAVE_GROUP -> GroupNarration.leave(request, response);
+            case OFFSET_COMMIT -> GroupNarration.commit(request, response, repeated);
+            case OFFSET_FETCH -> GroupNarration.fetch(request, response);
+            case OFFSET_DELETE -> GroupNarration.deleteOffsets(request, response);
+            case DESCRIBE_GROUPS -> GroupNarration.describe(response);
+            case LIST_GROUPS -> GroupNarration.list(response);
+            case DELETE_GROUPS -> GroupNarration.delete(response);
         };
     }
 
@@ -138,6 +159,22 @@ public record Narration(String question, String answer, List<String> topics, boo
             case TRANSACTIONAL_ID_AUTHORIZATION_FAILED -> "트랜잭션 미지원";
             case KAFKA_STORAGE_ERROR -> "디스크 오류";
             case FETCH_SESSION_ID_NOT_FOUND -> "모르는 세션";
+            case COORDINATOR_NOT_AVAILABLE -> "담당 브로커 준비 중";
+            case NOT_COORDINATOR -> "담당 브로커 아님";
+            case INVALID_GROUP_ID -> "쓸 수 없는 그룹 이름";
+            case GROUP_ID_NOT_FOUND -> "없는 그룹";
+            case NON_EMPTY_GROUP -> "멤버가 남은 그룹";
+            case GROUP_MAX_SIZE_REACHED -> "최대 멤버 수 초과";
+            case GROUP_SUBSCRIBED_TO_TOPIC -> "구독 중인 토픽";
+            case INCONSISTENT_GROUP_PROTOCOL -> "다른 멤버와 맞지 않는 방식";
+            case INVALID_SESSION_TIMEOUT -> "범위 밖 세션 시간";
+            case UNKNOWN_MEMBER_ID -> "모르는 멤버";
+            case MEMBER_ID_REQUIRED -> "멤버 번호 필요";
+            case FENCED_INSTANCE_ID -> "같은 이름의 새 멤버로 교체";
+            case ILLEGAL_GENERATION -> "지난 세대";
+            case REBALANCE_IN_PROGRESS -> "파티션 다시 나누는 중";
+            case OFFSET_METADATA_TOO_LARGE -> "너무 긴 메모";
+            case UNKNOWN_SERVER_ERROR -> "브로커 내부 오류";
             default -> "잘못된 요청";
         };
     }

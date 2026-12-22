@@ -2,6 +2,7 @@ package aquakafka.observe;
 
 import aquakafka.broker.Broker;
 import aquakafka.broker.Topics;
+import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
@@ -14,8 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,22 +30,27 @@ class NarrationTest {
     private Path data;
     private Topics topics;
     private Broker broker;
+    /** 마지막 응답 */
+    private Struct response;
 
     @BeforeEach
     void open() throws IOException {
         MetadataLog metadata = MetadataLog.open(data);
         topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata);
+        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata,
+                new GroupConfig(1, 0, 1, 60_000, 10, 60_000, 60_000));
     }
 
     @AfterEach
     void close() {
+        broker.close();
         topics.close();
     }
 
     private Narration tell(Api api, int version, Struct request) {
         RequestHeader header = new RequestHeader(api, version, 1, "");
-        return Narration.of(header, request, broker.handle(header, request, positions -> { }).join(), topics::nameOf);
+        response = broker.handle(header, request, "/127.0.0.1", positions -> { }).join();
+        return Narration.of(header, request, response, false, topics::nameOf);
     }
 
     private Narration create(boolean check, String... names) {
@@ -79,13 +88,120 @@ class NarrationTest {
         assertEquals(new Narration("토픽 2개 조회", "1개 조회 실패", List.of("a", "c"), false, true), find(12, List.of("a", "c")));
     }
 
+    private static Narration told(String question, String answer, String... topics) {
+        return new Narration(question, answer, "g", List.of(topics), false, false);
+    }
+
+    private static Narration refused(String question, String answer, String... topics) {
+        return new Narration(question, answer, "g", List.of(topics), false, true);
+    }
+
+    private Narration find(String... groups) {
+        return tell(Api.FIND_COORDINATOR, 4,
+                new Struct().set("KeyType", (byte) 0).set("CoordinatorKeys", List.of(groups)));
+    }
+
+    private static Struct member(String id, int generation) {
+        return new Struct().set("GroupId", "g").set("MemberId", id).set("GenerationId", generation)
+                .set("GroupInstanceId", null);
+    }
+
+    /** ConsumerProtocol 의 구독과 배정 - 토픽 a 하나, 배정이면 파티션 0 과 1 */
+    private static ByteBuffer consumerProtocol(boolean assignment) {
+        ByteBuffer out = ByteBuffer.allocate(64).putShort((short) 0).putInt(1).putShort((short) 1).put((byte) 'a');
+        return (assignment ? out.putInt(2).putInt(1).putInt(0) : out).putInt(-1).flip();
+    }
+
+    private static Struct join(String memberId) {
+        return member(memberId, -1).set("SessionTimeoutMs", 60_000).set("RebalanceTimeoutMs", 60_000)
+                .set("ProtocolType", "consumer").set("Reason", null).set("Protocols", List.of(
+                        new Struct().set("Name", "range").set("Metadata", consumerProtocol(false))));
+    }
+
+    private static Struct sync(String memberId, int generation, List<Struct> assignments) {
+        return member(memberId, generation).set("ProtocolType", "consumer").set("ProtocolName", "range")
+                .set("Assignments", assignments);
+    }
+
+    private static Struct commit(String memberId, int generation, String topic, int... partitions) {
+        return new Struct().set("GroupId", "g").set("GenerationIdOrMemberEpoch", generation).set("MemberId", memberId)
+                .set("GroupInstanceId", null).set("RetentionTimeMs", -1L)
+                .set("Topics", List.of(new Struct().set("Name", topic).set("TopicId", Uuids.ZERO).set("Partitions",
+                        IntStream.of(partitions).mapToObj(partition -> new Struct().set("PartitionIndex", partition)
+                                .set("CommittedOffset", 15L).set("CommittedLeaderEpoch", -1)
+                                .set("CommittedMetadata", "")).toList())));
+    }
+
+    private static Struct saved(String topic, Integer... partitions) {
+        return new Struct().set("RequireStable", false).set("Groups", List.of(new Struct().set("GroupId", "g")
+                .set("MemberId", null).set("MemberEpoch", -1).set("Topics", List.of(new Struct().set("Name", topic)
+                        .set("TopicId", Uuids.ZERO).set("PartitionIndexes", List.of(partitions))))));
+    }
+
+    @Test
+    void 그룹_참가부터_탈퇴까지() {
+        create(false, "a");
+        assertEquals(refused("그룹 담당 브로커 조회", "담당 브로커 준비 중"), find("g"));
+        assertEquals(told("그룹 담당 브로커 조회", "브로커 1"), find("g"));
+        assertEquals(told("그룹 참가", "멤버 번호 발급"), tell(Api.JOIN_GROUP, 9, join("")));
+        String id = response.string("MemberId");
+        assertEquals(told("그룹 참가", "세대 1 · 리더로 참가"), tell(Api.JOIN_GROUP, 9, join(id)));
+        assertEquals(told("나눈 파티션 전달", "파티션 0, 1 담당", "a"), tell(Api.SYNC_GROUP, 5, sync(id, 1, List.of(
+                new Struct().set("MemberId", id).set("Assignment", consumerProtocol(true))))));
+        assertEquals(told("맡을 파티션 조회", "파티션 0, 1 담당", "a"), tell(Api.SYNC_GROUP, 5, sync(id, 1, List.of())));
+        assertEquals(told("그룹 연결 유지", "정상"), tell(Api.HEARTBEAT, 4, member(id, 1)));
+        assertEquals(refused("그룹 연결 유지", "지난 세대"), tell(Api.HEARTBEAT, 4, member(id, 2)));
+
+        // 새 멤버를 기다리는 동안
+        CompletableFuture<Struct> waiting = broker.handle(new RequestHeader(Api.JOIN_GROUP, 3, 1, ""), join(""),
+                "/127.0.0.1", positions -> { });
+        assertEquals(told("그룹 연결 유지", "다시 나누는 중 · 재참가 필요"), tell(Api.HEARTBEAT, 4, member(id, 1)));
+        Struct leave = new Struct().set("GroupId", "g").set("Members", List.of(
+                new Struct().set("MemberId", id).set("GroupInstanceId", null).set("Reason", null)));
+        assertEquals(told("그룹 탈퇴", "완료"), tell(Api.LEAVE_GROUP, 5, leave));
+        assertEquals(refused("그룹 탈퇴", "모르는 멤버"), tell(Api.LEAVE_GROUP, 5, leave));
+        assertEquals(waiting.join().string("MemberId"), waiting.join().string("Leader"));
+    }
+
+    @Test
+    void 읽은_위치와_그룹_관리() {
+        create(false, "a", "b");
+        find("g");
+        assertEquals(told("읽은 위치 저장", "파티션 1 · 오프셋 15", "a"),
+                tell(Api.OFFSET_COMMIT, 9, commit("", -1, "a", 1)));
+        assertEquals(told("읽은 위치 저장", "파티션 2곳 완료", "b"),
+                tell(Api.OFFSET_COMMIT, 9, commit("", -1, "b", 0, 1)));
+        assertEquals(refused("읽은 위치 저장", "파티션 2곳 중 1곳 실패", "a"),
+                tell(Api.OFFSET_COMMIT, 9, commit("", -1, "a", 1, 7)));
+        assertEquals(refused("읽은 위치 저장", "모르는 멤버", "a"),
+                tell(Api.OFFSET_COMMIT, 9, commit("x", 1, "a", 1)));
+        assertEquals(told("읽은 위치 조회", "파티션 1 · 오프셋 15", "a"),
+                tell(Api.OFFSET_FETCH, 9, saved("a", 1)));
+        assertEquals(told("읽은 위치 조회", "파티션 2곳 중 1곳에 저장됨", "a"),
+                tell(Api.OFFSET_FETCH, 9, saved("a", 0, 1)));
+        assertEquals(told("읽은 위치 조회", "저장한 위치 없음", "a"),
+                tell(Api.OFFSET_FETCH, 9, saved("a", 0)));
+
+        Struct describe = new Struct().set("Groups", List.of("g")).set("IncludeAuthorizedOperations", false);
+        assertEquals(told("그룹 조회", "Empty · 멤버 0명"), tell(Api.DESCRIBE_GROUPS, 5, describe));
+        assertEquals(new Narration("전체 그룹 조회", "그룹 1개", List.of(), false, false),
+                tell(Api.LIST_GROUPS, 5, new Struct().set("StatesFilter", List.of()).set("TypesFilter", List.of())));
+        Struct delete = new Struct().set("GroupsNames", List.of("g"));
+        assertEquals(told("그룹 삭제", "완료"), tell(Api.DELETE_GROUPS, 2, delete));
+        assertEquals(refused("그룹 삭제", "없는 그룹"), tell(Api.DELETE_GROUPS, 2, delete));
+        // v6 전에는 없는 그룹도 오류 없이 답함
+        assertEquals(refused("그룹 조회", "없는 그룹"), tell(Api.DESCRIBE_GROUPS, 5, describe));
+        assertEquals(refused("그룹 조회", "없는 그룹"), tell(Api.DESCRIBE_GROUPS, 6, describe));
+    }
+
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "7가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "18가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));
-        assertEquals(new Narration("JoinGroup 요청", "처리 불가 · 접속 종료", List.of(), false, true), Narration.rejected(11));
+        assertEquals(new Narration("DeleteTopics 요청", "처리 불가 · 접속 종료", List.of(), false, true),
+                Narration.rejected(20));
         assertEquals("알 수 없는 요청", Narration.rejected(-1).question());
     }
 }

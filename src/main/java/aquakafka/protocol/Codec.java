@@ -81,23 +81,19 @@ public final class Codec {
     private static Object readField(Field field, int version, boolean flexible, ByteBuffer in, Spans spans) {
         int start = in.position();
         int span = spans.open(field.name(), field.label(), start);
-        boolean compact = flexible && !field.classic();
         Object value;
         int prefix = 0;
-        if (field.type() == Type.STRING) {
-            int length = compact ? Varints.readUnsigned(in) - 1 : in.getShort();
+        if (field.type().measured()) {
+            int length = readLength(field.type(), flexible && !field.classic(), in);
             prefix = in.position() - start;
-            value = readString(field, version, length, in);
-        } else if (field.type() == Type.RECORDS) {
-            int length = compact ? Varints.readUnsigned(in) - 1 : in.getInt();
-            prefix = in.position() - start;
-            value = readRecords(field, version, length, in, spans);
+            value = length < 0 ? nullValue(field, version) : switch (field.type()) {
+                case STRING -> readString(length, in);
+                case RECORDS -> readRecords(length, in, spans);
+                case ARRAY -> readArray(field, version, flexible, length, in, spans);
+                default -> readBytes(field, length, in, spans);
+            };
         } else if (field.type() == Type.STRUCT) {
             value = readStruct(field.children(), version, flexible, in, spans);
-        } else if (field.type() == Type.ARRAY) {
-            int length = compact ? Varints.readUnsigned(in) - 1 : in.getInt();
-            prefix = in.position() - start;
-            value = readArray(field, version, flexible, length, in, spans);
         } else {
             value = readScalar(field.type(), in);
         }
@@ -105,10 +101,15 @@ public final class Codec {
         return value;
     }
 
-    private static String readString(Field field, int version, int length, ByteBuffer in) {
-        if (length < 0) {
-            return nullValue(field, version);
+    /** @return null 이면 -1 */
+    private static int readLength(Type type, boolean compact, ByteBuffer in) {
+        if (compact) {
+            return Varints.readUnsigned(in) - 1;
         }
+        return type == Type.STRING ? in.getShort() : in.getInt();
+    }
+
+    private static String readString(int length, ByteBuffer in) {
         if (length > in.remaining()) {
             throw new BufferUnderflowException();
         }
@@ -117,12 +118,22 @@ public final class Codec {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    private static ByteBuffer readRecords(Field field, int version, int length, ByteBuffer in, Spans spans) {
-        if (length < 0) {
-            return nullValue(field, version);
-        }
+    private static ByteBuffer readRecords(int length, ByteBuffer in, Spans spans) {
         int start = in.position();
         spans.records(in, Math.min(in.limit(), start + length));
+        return slice(start, length, in);
+    }
+
+    private static ByteBuffer readBytes(Field field, int length, ByteBuffer in, Spans spans) {
+        int start = in.position();
+        ByteBuffer bytes = slice(start, length, in);
+        spans.bytes(field.name(), in.position(start), start + length);
+        in.position(start + length);
+        return bytes;
+    }
+
+    /** 복사 없이 in 의 일부 - 위치는 그 뒤로 */
+    private static ByteBuffer slice(int start, int length, ByteBuffer in) {
         if (length > in.limit() - start) {
             throw new BufferUnderflowException();
         }
@@ -132,9 +143,6 @@ public final class Codec {
 
     private static List<?> readArray(Field field, int version, boolean flexible, int length, ByteBuffer in,
                                      Spans spans) {
-        if (length < 0) {
-            return nullValue(field, version);
-        }
         if (length > in.remaining()) {
             // 원소는 최소 1바이트 - 큰 길이로 메모리만 잡게 하는 요청 차단
             throw new InvalidRequestException("Tried to allocate a collection of size " + length
@@ -142,11 +150,21 @@ public final class Codec {
         }
         List<Object> items = new ArrayList<>(length);
         for (int i = 0; i < length; i++) {
-            int span = spans.openItem(i, field.element() != null ? field.element().label() : "struct", in.position());
-            Object item = field.element() != null ? readScalar(field.element(), in)
-                    : readStruct(field.children(), version, flexible, in, spans);
+            int start = in.position();
+            int span = spans.openItem(i, field.element() != null ? field.element().label() : "struct", start);
+            Object item;
+            int prefix = 0;
+            if (field.element() == Type.STRING) {
+                int size = readLength(Type.STRING, flexible, in);
+                prefix = in.position() - start;
+                item = size < 0 ? nullValue(field, version) : readString(size, in);
+            } else if (field.element() != null) {
+                item = readScalar(field.element(), in);
+            } else {
+                item = readStruct(field.children(), version, flexible, in, spans);
+            }
             items.add(item);
-            spans.close(span, in.position(), 0, item);
+            spans.close(span, in.position(), prefix, item);
         }
         return items;
     }
@@ -166,7 +184,7 @@ public final class Codec {
             case INT32 -> in.getInt();
             case INT64 -> in.getLong();
             case UUID -> new UUID(in.getLong(), in.getLong());
-            case STRING, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
+            case STRING, BYTES, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
         };
     }
 
@@ -211,46 +229,53 @@ public final class Codec {
         if (value == null && !field.nullable().contains(version)) {
             throw new IllegalArgumentException(field.name() + " v" + version + " 은 null 불가");
         }
-        if (field.type() == Type.STRING) {
-            byte[] bytes = value == null ? null : ((String) value).getBytes(StandardCharsets.UTF_8);
-            if (compact) {
-                out.unsignedVarint(bytes == null ? 0 : bytes.length + 1);
-            } else {
-                out.int16(bytes == null ? -1 : bytes.length);
-            }
-            if (bytes != null) {
-                out.bytes(bytes);
-            }
-        } else if (field.type() == Type.RECORDS) {
-            ByteBuffer records = (ByteBuffer) value;
-            if (compact) {
-                out.unsignedVarint(records == null ? 0 : records.remaining() + 1);
-            } else {
-                out.int32(records == null ? -1 : records.remaining());
-            }
-            if (records != null) {
-                out.bytes(records);
-            }
-        } else if (field.type() == Type.STRUCT) {
-            writeStruct(field.name(), field.children(), version, flexible, (Struct) value, out);
-        } else if (field.type() == Type.ARRAY) {
-            List<?> items = (List<?>) value;
-            if (compact) {
-                out.unsignedVarint(items == null ? 0 : items.size() + 1);
-            } else {
-                out.int32(items == null ? -1 : items.size());
-            }
-            if (items != null) {
-                for (Object item : items) {
-                    if (field.element() != null) {
-                        writeScalar(field.element(), item, out);
-                    } else {
-                        writeStruct(field.name(), field.children(), version, flexible, (Struct) item, out);
-                    }
+        switch (field.type()) {
+            case STRING -> writeString((String) value, compact, out);
+            case BYTES, RECORDS -> {
+                ByteBuffer bytes = (ByteBuffer) value;
+                writeLength(field.type(), bytes == null ? -1 : bytes.remaining(), compact, out);
+                if (bytes != null) {
+                    out.bytes(bytes);
                 }
             }
+            case STRUCT -> writeStruct(field.name(), field.children(), version, flexible, (Struct) value, out);
+            case ARRAY -> {
+                List<?> items = (List<?>) value;
+                writeLength(field.type(), items == null ? -1 : items.size(), compact, out);
+                if (items != null) {
+                    items.forEach(item -> writeItem(field, version, flexible, item, out));
+                }
+            }
+            default -> writeScalar(field.type(), value, out);
+        }
+    }
+
+    private static void writeItem(Field field, int version, boolean flexible, Object item, ByteWriter out) {
+        if (field.element() == null) {
+            writeStruct(field.name(), field.children(), version, flexible, (Struct) item, out);
+        } else if (field.element() == Type.STRING) {
+            writeString((String) item, flexible, out);
         } else {
-            writeScalar(field.type(), value, out);
+            writeScalar(field.element(), item, out);
+        }
+    }
+
+    private static void writeString(String value, boolean compact, ByteWriter out) {
+        byte[] bytes = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+        writeLength(Type.STRING, bytes == null ? -1 : bytes.length, compact, out);
+        if (bytes != null) {
+            out.bytes(bytes);
+        }
+    }
+
+    /** @param length null 이면 -1 */
+    private static void writeLength(Type type, int length, boolean compact, ByteWriter out) {
+        if (compact) {
+            out.unsignedVarint(length + 1);
+        } else if (type == Type.STRING) {
+            out.int16(length);
+        } else {
+            out.int32(length);
         }
     }
 
@@ -265,7 +290,7 @@ public final class Codec {
                 out.int64(((UUID) value).getMostSignificantBits());
                 out.int64(((UUID) value).getLeastSignificantBits());
             }
-            case STRING, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
+            case STRING, BYTES, RECORDS, STRUCT, ARRAY -> throw new IllegalStateException(type.toString());
         }
     }
 }

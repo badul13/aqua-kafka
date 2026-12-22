@@ -1,5 +1,6 @@
 package aquakafka.broker;
 
+import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
@@ -51,7 +52,8 @@ class BrokerTest {
     }
 
     private Broker broker(boolean autoCreate) {
-        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics, metadata);
+        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics, metadata,
+                GroupConfig.DEFAULT);
     }
 
     private static Struct topic(String name, int partitions, int replicas) {
@@ -68,7 +70,7 @@ class BrokerTest {
 
     private List<Struct> create(boolean validateOnly, Struct... requested) {
         return broker.handle(new RequestHeader(Api.CREATE_TOPICS, 7, 1, ""), new Struct()
-                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly), positions -> { })
+                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly), "/127.0.0.1", positions -> { })
                 .join().structs("Topics");
     }
 
@@ -85,7 +87,7 @@ class BrokerTest {
     private static Struct metadata(Broker broker, int version, boolean create, List<Struct> requested) {
         return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set("Topics", requested)
                 .set("AllowAutoTopicCreation", create).set("IncludeTopicAuthorizedOperations", false)
-                .set("IncludeClusterAuthorizedOperations", false), positions -> { }).join();
+                .set("IncludeClusterAuthorizedOperations", false), "/127.0.0.1", positions -> { }).join();
     }
 
     private static List<String> names(Struct response) {
@@ -221,7 +223,8 @@ class BrokerTest {
 
     @Test
     void 모르는_ApiVersions_버전에는_자기_범위만() {
-        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null, positions -> { }).join();
+        Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null, "/127.0.0.1",
+                positions -> { }).join();
         assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16("ErrorCode"));
         assertEquals(1, response.structs("ApiKeys").size());
         assertEquals(18, response.structs("ApiKeys").getFirst().int16("ApiKey"));

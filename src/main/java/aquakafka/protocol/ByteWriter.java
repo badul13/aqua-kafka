@@ -17,12 +17,12 @@ public final class ByteWriter {
         return Arrays.copyOf(buffer, size);
     }
 
-    void int8(int value) {
+    public void int8(int value) {
         grow(1);
         buffer[size++] = (byte) value;
     }
 
-    void int16(int value) {
+    public void int16(int value) {
         int8(value >> 8);
         int8(value);
     }
@@ -32,7 +32,7 @@ public final class ByteWriter {
         int16(value);
     }
 
-    void int64(long value) {
+    public void int64(long value) {
         int32((int) (value >> 32));
         int32((int) value);
     }
@@ -45,13 +45,24 @@ public final class ByteWriter {
         int8(value);
     }
 
-    void bytes(byte[] value) {
+    /** 레코드 안의 정수 - 음수도 짧게 적는 지그재그 표기 */
+    public void varint(long value) {
+        long left = value << 1 ^ value >> 63;
+        while ((left & ~0x7fL) != 0) {
+            int8((int) left & 0x7f | 0x80);
+            left >>>= 7;
+        }
+        int8((int) left);
+    }
+
+    public void bytes(byte[] value) {
         grow(value.length);
         System.arraycopy(value, 0, buffer, size, value.length);
         size += value.length;
     }
 
-    void bytes(ByteBuffer value) {
+    /** 위치는 그대로 둠 */
+    public void bytes(ByteBuffer value) {
         int length = value.remaining();
         grow(length);
         value.get(value.position(), buffer, size, length);

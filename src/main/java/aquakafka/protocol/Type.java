@@ -1,5 +1,6 @@
 package aquakafka.protocol;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 
 /** 필드 타입 - label 은 메시지 정의의 표기 그대로 */
@@ -11,6 +12,7 @@ public enum Type {
     INT64("int64"),
     UUID("uuid"),
     STRING("string"),
+    BYTES("bytes"),
     RECORDS("records"),
     STRUCT("struct"),
     ARRAY("array");
@@ -25,6 +27,11 @@ public enum Type {
         return label;
     }
 
+    /** 앞에 길이를 적는 타입 */
+    boolean measured() {
+        return this == STRING || this == BYTES || this == RECORDS || this == ARRAY;
+    }
+
     /** 정의에 default 가 없을 때의 값 */
     Object zero() {
         return switch (this) {
@@ -35,6 +42,7 @@ public enum Type {
             case INT64 -> 0L;
             case UUID -> Uuids.ZERO;
             case STRING -> "";
+            case BYTES -> ByteBuffer.allocate(0);
             case RECORDS, STRUCT -> null;
             case ARRAY -> List.of();
         };

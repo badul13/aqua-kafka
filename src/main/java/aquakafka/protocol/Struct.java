@@ -16,6 +16,17 @@ public final class Struct {
         return this;
     }
 
+    /** 이름을 고른 필드만 옮긴 새 값 - 없는 필드는 생략 */
+    public Struct only(String... names) {
+        Struct copy = new Struct();
+        for (String name : names) {
+            if (has(name)) {
+                copy.set(name, get(name));
+            }
+        }
+        return copy;
+    }
+
     public Struct error(ErrorCode error) {
         return set("ErrorCode", error.code());
     }
@@ -61,6 +72,11 @@ public final class Struct {
         return (ByteBuffer) values.get(name);
     }
 
+    /** 요청 버퍼를 그대로 가리킴 */
+    public ByteBuffer bytes(String name) {
+        return (ByteBuffer) values.get(name);
+    }
+
     public UUID uuid(String name) {
         return (UUID) values.get(name);
     }
@@ -74,6 +90,11 @@ public final class Struct {
     @SuppressWarnings("unchecked")
     public List<Integer> int32s(String name) {
         return (List<Integer>) values.get(name);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<String> strings(String name) {
+        return (List<String>) values.get(name);
     }
 
     /** 응답 안 첫 번째 0 아닌 ErrorCode - 없으면 0 */

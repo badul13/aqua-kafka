@@ -1,5 +1,6 @@
 package aquakafka.broker;
 
+import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
@@ -44,7 +45,8 @@ class MessagesTest {
     void open() throws IOException {
         MetadataLog metadata = MetadataLog.open(data);
         topics = new Topics(1, 2, metadata, config);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, true), topics, metadata);
+        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, true), topics, metadata,
+                GroupConfig.DEFAULT);
         if (!topics.contains("t")) {
             topics.create("t", 2);
         }
@@ -56,7 +58,7 @@ class MessagesTest {
     }
 
     private CompletableFuture<Struct> send(Api api, int version, Struct body) {
-        return broker.handle(new RequestHeader(api, version, 1, "c"), body, positions -> { });
+        return broker.handle(new RequestHeader(api, version, 1, "c"), body, "/127.0.0.1", positions -> { });
     }
 
     private Struct produce(int partition, ByteBuffer records) {

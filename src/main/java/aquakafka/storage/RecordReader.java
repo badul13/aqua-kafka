@@ -6,24 +6,35 @@ import aquakafka.protocol.Varints;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 
 /**
- * 배치 안 레코드를 앞에서부터 하나씩 - 시각과 순서만 읽고 내용은 건너뜀 (DefaultRecord.readPartiallyFrom)
- * 압축을 풀면 얼마나 커질지 몰라 한꺼번에 메모리에 올리지 않음
+ * 배치 안 레코드를 앞에서부터 하나씩 (DefaultRecord.readFrom)
+ * 클라이언트가 보낸 배치의 검사는 시각과 순서만 읽고 내용은 건너뜀 - 압축을 풀면 얼마나 커질지 모름
  */
 final class RecordReader implements AutoCloseable {
 
     private final RecordBatch batch;
+    private final boolean keepContent;
     private final InputStream in;
     private int read;
     private int offsetDelta;
     private long timestamp;
+    private KeyValue content;
     /** 지금 레코드에서 아직 읽지 않은 바이트 */
     private long left;
 
-    /** @throws IOException 압축 형식이 깨짐 */
     RecordReader(RecordBatch batch) throws IOException {
+        this(batch, false);
+    }
+
+    /**
+     * @param keepContent 키와 값도 읽음
+     * @throws IOException 압축 형식이 깨짐
+     */
+    RecordReader(RecordBatch batch, boolean keepContent) throws IOException {
         this.batch = batch;
+        this.keepContent = keepContent;
         in = new BufferedInputStream(batch.compression().open(batch.body()));
     }
 
@@ -33,6 +44,11 @@ final class RecordReader implements AutoCloseable {
 
     long timestamp() {
         return timestamp;
+    }
+
+    /** 내용을 건너뛰는 중이면 null */
+    KeyValue content() {
+        return content;
     }
 
     /**
@@ -60,8 +76,12 @@ final class RecordReader implements AutoCloseable {
         long timestampDelta = readVarint();
         timestamp = batch.logAppendTime() ? batch.maxTimestamp() : batch.baseTimestamp() + timestampDelta;
         offsetDelta = (int) readVarint();
-        skip(readVarint());
-        skip(readVarint());
+        if (keepContent) {
+            content = new KeyValue(readContent(), readContent());
+        } else {
+            skip(readVarint());
+            skip(readVarint());
+        }
         long headers = readVarint();
         if (headers < 0) {
             throw invalid("Found invalid number of record headers " + headers);
@@ -93,6 +113,19 @@ final class RecordReader implements AutoCloseable {
             }
         }
         throw invalid("Varint is too long");
+    }
+
+    private ByteBuffer readContent() throws IOException {
+        long length = readVarint();
+        if (length < 0) {
+            return null;
+        }
+        consume(length);
+        byte[] bytes = in.readNBytes((int) length);
+        if (bytes.length < length) {
+            throw endedEarly();
+        }
+        return ByteBuffer.wrap(bytes);
     }
 
     /** 음수 길이는 null - 건너뛸 내용 없음 */

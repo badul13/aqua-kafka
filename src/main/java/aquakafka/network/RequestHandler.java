@@ -35,7 +35,7 @@ final class RequestHandler implements Runnable {
 
     private void handle(Request request) {
         try {
-            broker.handle(request.header(), request.body(),
+            broker.handle(request.header(), request.body(), request.connection().host,
                             positions -> request.connection().reads.asked(positions, System.nanoTime()))
                     .thenAccept(result -> respond(request, result))
                     .exceptionally(e -> {
@@ -47,7 +47,7 @@ final class RequestHandler implements Runnable {
         }
     }
 
-    /** 보류했던 응답이면 새 메시지를 저장한 스레드나 시간 초과 스레드에서 */
+    /** 보류했던 응답이면 새 메시지를 저장한 스레드, 마지막 멤버를 처리한 스레드, 시간 초과 스레드에서 */
     private void respond(Request request, Struct result) {
         boolean expected = Broker.expectsResponse(request.header(), request.body());
         byte[] response = expected ? request.header().response(result) : NO_RESPONSE;

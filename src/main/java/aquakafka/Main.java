@@ -20,6 +20,13 @@ public final class Main {
               --topic <이름>[:파티션 수]  기동하면서 만들 토픽, 여러 번 가능
               --num-partitions <수>      개수를 정하지 않은 토픽의 파티션 수 (기본 1)
               --auto-create-topics-enable true|false  없는 토픽을 물으면 자동 생성 (기본 true)
+              --offsets-topic-num-partitions <수>  그룹을 저장하는 __consumer_offsets 의 파티션 수 (기본 50)
+              --offsets-retention-minutes <분>  빈 그룹의 오프셋을 남길 시간 (기본 10080)
+              --offsets-retention-check-interval-ms <시간>  지울 오프셋을 찾는 간격 (기본 600000)
+              --group-initial-rebalance-delay-ms <시간>  그룹의 첫 멤버가 다른 멤버를 기다리는 시간 (기본 3000)
+              --group-min-session-timeout-ms <시간>  멤버가 정할 수 있는 가장 짧은 세션 시간 (기본 6000)
+              --group-max-session-timeout-ms <시간>  가장 긴 세션 시간 (기본 1800000)
+              --group-max-size <수>      그룹 하나의 최대 멤버 수 (기본 2147483647)
               --node-id <번호>           브로커 번호 (기본 1)
               --log-dir <폴더>           토픽과 메시지를 저장할 폴더 (기본 data)
               --log-segment-bytes <크기>  파일 하나의 최대 크기, 넘으면 새 파일로 (기본 1073741824)
@@ -67,7 +74,8 @@ public final class Main {
             fail(options.bind + ":" + options.port + " 열기 실패: " + e.getMessage());
             return;
         }
-        Broker broker = new Broker(options.brokerConfig(metadata.clusterId(), sockets.port()), topics, metadata);
+        Broker broker = new Broker(options.brokerConfig(metadata.clusterId(), sockets.port()), topics, metadata,
+                options.groupConfig());
         sockets.start(broker);
         System.out.printf("[aqua-kafka] 브로커 %d · %s:%d · 클라이언트에게 알리는 주소 %s:%d%n", options.nodeId,
                 options.bind, sockets.port(), options.advertisedHost, sockets.port());
@@ -80,6 +88,7 @@ public final class Main {
                 dashboard.close();
             }
             sockets.close();
+            broker.close();
             topics.close();
         }));
     }

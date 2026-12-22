@@ -3,6 +3,7 @@ package aquakafka;
 import aquakafka.broker.Broker;
 import aquakafka.broker.Topic;
 import aquakafka.broker.Topics;
+import aquakafka.group.GroupConfig;
 import aquakafka.storage.LogConfig;
 import aquakafka.storage.MetadataLog;
 
@@ -13,6 +14,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /** 명령줄 옵션 - Kafka 에도 있는 설정은 같은 이름에서 '.' 만 '-' 로 */
 final class Options {
@@ -40,6 +42,13 @@ final class Options {
     long retentionBytes = LogConfig.DEFAULT.retentionBytes();
     long retentionMillis = LogConfig.DEFAULT.retentionMillis();
     long retentionCheckMillis = LogConfig.DEFAULT.retentionCheckMillis();
+    int offsetsPartitions = GroupConfig.DEFAULT.offsetsPartitions();
+    long offsetsRetentionMinutes = TimeUnit.MILLISECONDS.toMinutes(GroupConfig.DEFAULT.offsetsRetention());
+    long offsetsCheckMillis = GroupConfig.DEFAULT.offsetsCheck();
+    int initialRebalanceDelay = GroupConfig.DEFAULT.initialDelay();
+    int minSessionTimeout = GroupConfig.DEFAULT.minSessionTimeout();
+    int maxSessionTimeout = GroupConfig.DEFAULT.maxSessionTimeout();
+    int maxGroupSize = GroupConfig.DEFAULT.maxSize();
     int dashboardPort = 8080;
     String dashboardBind = "127.0.0.1";
     boolean dashboard = true;
@@ -70,6 +79,20 @@ final class Options {
                 case "--log-retention-ms" -> options.retentionMillis = retentionMillis(name, value(name, words));
                 case "--log-retention-check-interval-ms" ->
                         options.retentionCheckMillis = longNumber(name, value(name, words), 1);
+                case "--offsets-topic-num-partitions" ->
+                        options.offsetsPartitions = number(name, value(name, words), 1, 10_000);
+                case "--offsets-retention-minutes" ->
+                        options.offsetsRetentionMinutes = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--offsets-retention-check-interval-ms" ->
+                        options.offsetsCheckMillis = longNumber(name, value(name, words), 1);
+                case "--group-initial-rebalance-delay-ms" ->
+                        options.initialRebalanceDelay = number(name, value(name, words), 0, Integer.MAX_VALUE);
+                case "--group-min-session-timeout-ms" ->
+                        options.minSessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--group-max-session-timeout-ms" ->
+                        options.maxSessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--group-max-size" ->
+                        options.maxGroupSize = number(name, value(name, words), 1, Integer.MAX_VALUE);
                 case "--topic" -> options.topic(value(name, words));
                 case "--dashboard-port" -> options.dashboardPort = number(name, value(name, words), 0, 65535);
                 case "--dashboard-bind" -> options.dashboardBind = value(name, words);
@@ -82,6 +105,9 @@ final class Options {
                 throw new Invalid("--bind " + options.bind + " 사용 시 --advertised-host 필요 (클라이언트가 접속할 주소)");
             }
             options.advertisedHost = options.bind;
+        }
+        if (options.maxSessionTimeout < options.minSessionTimeout) {
+            throw new Invalid("--group-max-session-timeout-ms 값은 --group-min-session-timeout-ms 이상");
         }
         return options;
     }
@@ -119,6 +145,11 @@ final class Options {
     /** @param port 실제로 열린 포트 - --port 0 이면 OS 가 고른 번호 */
     Broker.Config brokerConfig(String clusterId, int port) {
         return new Broker.Config(nodeId, clusterId, advertisedHost, port, autoCreateTopics);
+    }
+
+    GroupConfig groupConfig() {
+        return new GroupConfig(offsetsPartitions, initialRebalanceDelay, minSessionTimeout, maxSessionTimeout,
+                maxGroupSize, TimeUnit.MINUTES.toMillis(offsetsRetentionMinutes), offsetsCheckMillis);
     }
 
     private static String value(String name, Iterator<String> words) {
