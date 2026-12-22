@@ -11,7 +11,15 @@ client.compare_epoch = False
 
 
 def again(name):
-    return T(name), ids(T(name))
+    """Kafka 는 켜진 뒤에도 파티션을 하나씩 리더로 올림 - 그동안의 쓰기는 거절하므로 모두 끝난 뒤부터"""
+    topic, started = T(name), time.time()
+    partitions = call(REAL, 'Metadata', 12, dict(Topics=[dict(Name=topic)]))['Topics'][0]['Partitions']
+    asked = dict(ReplicaId=-1, Topics=[dict(Name=topic, Partitions=[
+        dict(PartitionIndex=one['PartitionIndex'], Timestamp=-1) for one in partitions])])
+    while any(one['ErrorCode'] for one in call(REAL, 'ListOffsets', 9, asked)['Topics'][0]['Partitions']):
+        assert time.time() - started < 30, f'리더가 안 정해짐 {topic}'
+        time.sleep(0.1)
+    return topic, ids(topic)
 
 
 name, tid = again('produce9')

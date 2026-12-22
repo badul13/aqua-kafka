@@ -1,155 +1,17 @@
 """
-두 브로커에 같은 요청을 보내고 응답을 비교하는 도구 - compare.py 와 restart.py 가 사용
+두 브로커에 같은 요청을 보내고 응답을 비교하는 도구 - files.py 말고 모두 사용
 인자: <Kafka 포트> <aqua-kafka 포트> <실행 번호>
-
-messages/ - Kafka 4.3.0 의 공식 메시지 정의 (clients/src/main/resources/common/message)
 """
-import gzip
-import json
 import pathlib
 import re
 import socket
 import struct
 import sys
 import time
-import uuid
 
-MESSAGES = pathlib.Path(__file__).parent / 'messages'
+from codec import *
+
 REAL, OURS = int(sys.argv[1]), int(sys.argv[2])
-ZERO = b'\0' * 16
-
-
-def load(name):
-    text = (MESSAGES / f'{name}.json').read_text(encoding='utf-8')
-    return json.loads(re.sub(r'^\s*//.*$', '', text, flags=re.M))
-
-
-SCHEMA = {n: load(n) for n in ['MetadataRequest', 'MetadataResponse', 'ApiVersionsRequest', 'ApiVersionsResponse',
-                               'CreateTopicsRequest', 'CreateTopicsResponse', 'ProduceRequest', 'ProduceResponse',
-                               'FetchRequest', 'FetchResponse', 'ListOffsetsRequest', 'ListOffsetsResponse',
-                               'InitProducerIdRequest', 'InitProducerIdResponse']}
-
-
-def inside(rng, v):
-    if not rng or rng == 'none':
-        return False
-    if rng.endswith('+'):
-        return v >= int(rng[:-1])
-    lo, _, hi = rng.partition('-')
-    return int(lo) <= v <= int(hi or lo)
-
-
-def uv(n):
-    out = b''
-    while n > 127:
-        out += bytes([n & 127 | 128])
-        n >>= 7
-    return out + bytes([n])
-
-
-PACK = {'int8': '>b', 'int16': '>h', 'int32': '>i', 'int64': '>q'}
-
-
-def enc_scalar(t, x, flex):
-    if t in PACK:
-        return struct.pack(PACK[t], x)
-    if t == 'bool':
-        return bytes([1 if x else 0])
-    if t == 'uuid':
-        return x
-    if t == 'string':
-        b = None if x is None else x.encode()
-        if flex:
-            return uv(0) if b is None else uv(len(b) + 1) + b
-        return struct.pack('>h', -1) if b is None else struct.pack('>h', len(b)) + b
-    if t == 'records':
-        if flex:
-            return uv(0) if x is None else uv(len(x) + 1) + x
-        return struct.pack('>i', -1) if x is None else struct.pack('>i', len(x)) + x
-    raise Exception(t)
-
-
-DEFAULT = {'string': '', 'uuid': ZERO, 'bool': False}
-
-
-def encode(fields, v, flex, d, tags=b'\0'):
-    out = b''
-    for f in fields:
-        if not inside(f['versions'], v) or 'tag' in f:
-            continue
-        t = f['type']
-        default = [] if t.startswith('[]') else DEFAULT.get(t, 0)
-        if f.get('default') in ('true', 'false'):
-            default = f['default'] == 'true'
-        elif 'default' in f:
-            default = None if f['default'] == 'null' else f['default'] if t == 'string' else int(str(f['default']), 0)
-        x = d.get(f['name'], default)
-        if t.startswith('[]'):
-            if x is None:
-                out += uv(0) if flex else struct.pack('>i', -1)
-                continue
-            out += uv(len(x) + 1) if flex else struct.pack('>i', len(x))
-            for item in x:
-                out += encode(f['fields'], v, flex, item) if 'fields' in f else enc_scalar(t[2:], item, flex)
-        else:
-            out += enc_scalar(t, x, flex)
-    return out + (tags if flex else b'')
-
-
-class Reader:
-    def __init__(self, b):
-        self.b, self.p = b, 0
-
-    def take(self, n):
-        assert self.p + n <= len(self.b), 'short'
-        r = self.b[self.p:self.p + n]
-        self.p += n
-        return r
-
-    def uv(self):
-        n = s = 0
-        while True:
-            c = self.take(1)[0]
-            n |= (c & 127) << s
-            s += 7
-            if c < 128:
-                return n
-
-    def scalar(self, t, flex):
-        if t in PACK:
-            return struct.unpack(PACK[t], self.take(struct.calcsize(PACK[t])))[0]
-        if t == 'bool':
-            return self.take(1)[0] != 0
-        if t == 'uuid':
-            return self.take(16)
-        if t == 'records':
-            n = self.uv() - 1 if flex else self.scalar('int32', flex)
-            return None if n < 0 else self.take(n)
-        n = self.uv() - 1 if flex else self.scalar('int16', flex)
-        return None if n < 0 else self.take(n).decode()
-
-    def value(self, f, v, flex):
-        t = f['type']
-        if not t.startswith('[]'):
-            return self.struct(f['fields'], v, flex) if 'fields' in f else self.scalar(t, flex)
-        n = self.uv() - 1 if flex else self.scalar('int32', flex)
-        if n < 0:
-            return None
-        return [self.struct(f['fields'], v, flex) if 'fields' in f else self.scalar(t[2:], flex) for _ in range(n)]
-
-    def struct(self, fields, v, flex):
-        d = {}
-        for f in fields:
-            if inside(f['versions'], v) and 'tag' not in f:
-                d[f['name']] = self.value(f, v, flex)
-        if flex:
-            for _ in range(self.uv()):
-                tag, size = self.uv(), self.uv()
-                end = self.p + size
-                known = [f for f in fields if f.get('tag') == tag]
-                d['~' + (known[0]['name'] if known else str(tag))] = self.value(known[0], v, True) if known else 'raw'
-                self.p = end
-        return d
 
 
 def frame(key, ver, body, flex_header, corr=7, client='cmp', tags=b'\0'):
@@ -179,14 +41,10 @@ def talk(port, data, wait=5):
         s.close()
 
 
-KEYS = {'Produce': 0, 'Fetch': 1, 'ListOffsets': 2, 'Metadata': 3, 'ApiVersions': 18, 'CreateTopics': 19,
-        'InitProducerId': 22}
-
-
-def call(port, api, v, d):
+def call(port, api, v, d, wait=5, client='cmp'):
     req, res = SCHEMA[api + 'Request'], SCHEMA[api + 'Response']
     flex = inside(req['flexibleVersions'], v)
-    raw = talk(port, frame(KEYS[api], v, encode(req['fields'], v, flex, d), flex))
+    raw = talk(port, frame(KEYS[api], v, encode(req['fields'], v, flex, d), flex, client=client), wait)
     if isinstance(raw, str):
         return raw
     r = Reader(raw[4:])
@@ -370,5 +228,5 @@ def settle(name):
 
 
 def finish():
-    print(f'같음 {same} / 다름 {diff}')
+    print(f'{pathlib.Path(sys.argv[0]).name} - 같음 {same} / 다름 {diff}')
     sys.exit(1 if diff else 0)
