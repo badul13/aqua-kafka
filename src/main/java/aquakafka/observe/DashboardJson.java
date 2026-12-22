@@ -3,10 +3,13 @@ package aquakafka.observe;
 import aquakafka.broker.Broker;
 import aquakafka.broker.ReadPosition;
 import aquakafka.broker.Topic;
+import aquakafka.group.GroupInfo;
 import aquakafka.protocol.Api;
+import aquakafka.protocol.ConsumerProtocol;
 import aquakafka.protocol.Dissection;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Spans;
+import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 
 import java.util.HexFormat;
@@ -27,6 +30,8 @@ final class DashboardJson {
         Json.field(out, "host", config.host());
         Json.field(out, "port", config.port());
         Json.field(out, "startedAt", startedAt);
+        // 남은 시간을 계산하는 브라우저의 시계가 다를 수 있음
+        Json.field(out, "now", System.currentTimeMillis());
         Json.name(out, "apis");
         out.append('[');
         for (Api api : Api.values()) {
@@ -51,6 +56,13 @@ final class DashboardJson {
             topic(out, topic);
         }
         out.append(']');
+        Json.name(out, "groups");
+        out.append('[');
+        for (GroupInfo group : broker.groups()) {
+            Json.separate(out);
+            group(out, group);
+        }
+        out.append(']');
         Json.name(out, "connections");
         out.append('[');
         for (ConnectionInfo connection : connections) {
@@ -61,6 +73,7 @@ final class DashboardJson {
             Json.field(out, "openedAt", connection.openedAt());
             Json.field(out, "client", connection.client());
             Json.field(out, "software", connection.software());
+            Json.field(out, "member", connection.member());
             Json.field(out, "requests", connection.requests());
             Json.name(out, "reads");
             out.append('[');
@@ -102,6 +115,54 @@ final class DashboardJson {
         out.append("]}");
     }
 
+    private static void group(StringBuilder out, GroupInfo group) {
+        out.append('{');
+        Json.field(out, "id", group.id());
+        Json.field(out, "state", group.state());
+        Json.field(out, "protocol", group.protocol());
+        Json.field(out, "generation", group.generation());
+        Json.field(out, "leader", group.leader());
+        Json.field(out, "cause", group.cause() == null ? null : group.cause().name());
+        Json.field(out, "causedBy", group.causedBy());
+        Json.field(out, "waitUntil", group.waitUntil());
+        Json.name(out, "members");
+        out.append('[');
+        for (GroupInfo.MemberInfo member : group.members()) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "id", member.id());
+            Json.field(out, "instanceId", member.instanceId());
+            Json.field(out, "client", member.clientId());
+            Json.field(out, "host", member.host());
+            Json.field(out, "ready", member.ready());
+            Json.field(out, "sessionTimeout", member.sessionTimeout());
+            Json.field(out, "expiresAt", member.expiresAt());
+            Json.name(out, "assigned");
+            out.append('[');
+            for (Struct topic : ConsumerProtocol.assigned(member.assignment())) {
+                Json.separate(out);
+                out.append('{');
+                Json.field(out, "topic", topic.string("Topic"));
+                Json.name(out, "partitions");
+                out.append(topic.int32s("Partitions"));
+                out.append('}');
+            }
+            out.append("]}");
+        }
+        out.append(']');
+        Json.name(out, "offsets");
+        out.append('[');
+        for (GroupInfo.Committed offset : group.offsets()) {
+            Json.separate(out);
+            out.append('{');
+            Json.field(out, "topic", offset.topic());
+            Json.field(out, "partition", offset.partition());
+            Json.field(out, "offset", offset.offset());
+            out.append('}');
+        }
+        out.append("]}");
+    }
+
     static String events(List<Event> events) {
         StringBuilder out = new StringBuilder("[");
         for (Event event : events) {
@@ -128,19 +189,21 @@ final class DashboardJson {
 
     private static void summary(StringBuilder out, Event.Exchange exchange) {
         Json.field(out, "type", "exchange");
-        Json.field(out, "apiKey", exchange.apiKey());
-        Json.field(out, "api", exchange.api());
-        Json.field(out, "version", exchange.version());
-        Json.field(out, "correlationId", exchange.correlationId());
-        Json.field(out, "client", exchange.client());
+        Json.field(out, "apiKey", exchange.head().apiKey());
+        Json.field(out, "api", exchange.head().api());
+        Json.field(out, "version", exchange.head().version());
+        Json.field(out, "correlationId", exchange.head().correlationId());
+        Json.field(out, "client", exchange.head().client());
         Json.field(out, "nanos", exchange.nanos());
-        Json.field(out, "requestSize", exchange.requestSize());
-        Json.field(out, "responseSize", exchange.responseSize());
+        Json.field(out, "requestSize", exchange.request().size());
+        Json.field(out, "responseSize", exchange.response().size());
         Json.field(out, "error", errorName(exchange.error()));
         Json.field(out, "problem", exchange.problem());
-        Json.field(out, "emptyFetches", exchange.emptyFetches());
+        Json.field(out, "line", exchange.line());
+        Json.field(out, "repeats", exchange.repeats());
         Json.field(out, "question", exchange.narration().question());
         Json.field(out, "answer", exchange.narration().answer());
+        Json.field(out, "group", exchange.narration().group());
         Json.name(out, "topics");
         out.append('[');
         for (String topic : exchange.narration().topics()) {
@@ -165,24 +228,25 @@ final class DashboardJson {
         StringBuilder out = new StringBuilder("{");
         Json.field(out, "seq", exchange.seq());
         Json.name(out, "request");
-        message(out, exchange.request(), exchange.requestSize(), Dissection.request(exchange.request()));
+        message(out, exchange.request(), Dissection.request(exchange.request().bytes()));
         Json.name(out, "response");
-        if (exchange.responseSize() == 0) {
+        if (exchange.response().size() == 0) {
             out.append("null");
         } else {
-            message(out, exchange.response(), exchange.responseSize(),
-                    Dissection.response(exchange.apiKey(), exchange.version(), exchange.response()));
+            message(out, exchange.response(), Dissection.response(exchange.head().apiKey(), exchange.head().version(),
+                    exchange.response().bytes()));
         }
         return out.append('}').toString();
     }
 
-    private static void message(StringBuilder out, byte[] bytes, int size, Dissection.Result result) {
+    private static void message(StringBuilder out, Event.Kept kept, Dissection.Result result) {
+        int length = kept.bytes().length;
         out.append('{');
-        Json.field(out, "size", size);
-        Json.field(out, "hex", HexFormat.of().formatHex(bytes));
+        Json.field(out, "size", kept.size());
+        Json.field(out, "hex", HexFormat.of().formatHex(kept.bytes()));
         Json.field(out, "headerEnd", result.headerEnd());
         // 앞부분만 보관한 메시지는 끝이 모자란 게 당연 - 문제로 표시하지 않음
-        Json.field(out, "problem", bytes.length < size ? null : result.problem());
+        Json.field(out, "problem", length < kept.size() ? null : result.problem());
         Json.name(out, "fields");
         out.append('[');
         for (Spans.Span span : result.spans()) {
@@ -192,7 +256,7 @@ final class DashboardJson {
             Json.field(out, "name", span.name());
             Json.field(out, "type", span.type());
             Json.field(out, "start", span.start());
-            Json.field(out, "end", span.end() < 0 ? bytes.length : span.end());
+            Json.field(out, "end", span.end() < 0 ? length : span.end());
             Json.field(out, "prefix", span.prefix());
             Json.field(out, "value", span.value());
             out.append('}');

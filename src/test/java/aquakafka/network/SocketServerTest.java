@@ -118,6 +118,32 @@ class SocketServerTest {
     }
 
     @Test
+    void 번호_없이_참가한_접속도_그룹의_멤버로_표시() throws IOException {
+        ByteArrayOutputStream name = new ByteArrayOutputStream();
+        new DataOutputStream(name).writeUTF("group");
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(body);
+        name.writeTo(out);
+        out.writeInt(10_000);
+        out.writeInt(10_000);
+        out.writeUTF("");
+        out.writeUTF("consumer");
+        out.writeInt(1);
+        out.writeUTF("range");
+        out.writeInt(0);
+        try (Socket socket = connect()) {
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            // 담당 브로커를 물을 때 그룹을 저장할 토픽이 생김
+            socket.getOutputStream().write(frame(10, 0, 1, name.toByteArray()));
+            assertEquals(1, readCorrelationId(in));
+            socket.getOutputStream().write(frame(11, 2, 2, body.toByteArray()));
+            assertEquals(2, readCorrelationId(in));
+            assertEquals(broker.groups().getFirst().members().getFirst().id(),
+                    server.connections().getFirst().member());
+        }
+    }
+
+    @Test
     void 응답을_안_읽어도_다른_접속은_정상() throws Exception {
         topics.create("wide", 1_000);
         try (Socket slow = connect(); Socket other = connect()) {
@@ -255,8 +281,8 @@ class SocketServerTest {
             events = recorder.after(0, 100);
         }
         assertTrue(events.get(0) instanceof Event.Opened);
-        assertTrue(events.get(1) instanceof Event.Exchange exchange && exchange.api().equals("ApiVersions")
-                && exchange.client().equals("t") && exchange.problem() == null);
+        assertTrue(events.get(1) instanceof Event.Exchange exchange && exchange.head().api().equals("ApiVersions")
+                && exchange.head().client().equals("t") && exchange.problem() == null);
         assertTrue(events.get(2) instanceof Event.Closed closed && closed.reason() == null);
     }
 

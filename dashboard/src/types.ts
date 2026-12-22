@@ -13,6 +13,8 @@ export interface Broker {
   host: string
   port: number
   startedAt: number
+  /** 보낼 때의 브로커 시각 */
+  now: number
   apis: Api[]
 }
 
@@ -49,13 +51,61 @@ export interface Connection {
   openedAt: number
   client: string
   software: string
+  /** 이 접속으로 하트비트를 보내는 그룹 멤버의 번호 - 없으면 빈 문자열 */
+  member: string
   requests: number
   reads: Read[]
+}
+
+export interface Member {
+  id: string
+  /** 고정 멤버의 이름 - 없으면 null */
+  instanceId: string | null
+  client: string
+  host: string
+  /** 이번 단계에서 할 일을 마침 - 참가를 모으는 중이면 참가, 나누는 중이면 배정 요청 */
+  ready: boolean
+  /** 소식 없이 버틸 수 있는 시간 */
+  sessionTimeout: number
+  /** 그때까지 소식이 없으면 빠지는 시각 - 응답을 기다리는 중이면 -1 */
+  expiresAt: number
+  assigned: { topic: string; partitions: number[] }[]
+}
+
+/** 그룹이 저장한 읽은 위치 */
+export interface Committed {
+  topic: string
+  partition: number
+  /** 다음에 읽을 오프셋 */
+  offset: number
+}
+
+/** 서버 group/Cause 의 이름 */
+export type Cause = 'JOINED' | 'REJOINED' | 'LEFT' | 'EXPIRED' | 'UNSYNCED' | 'OVERSIZED' | 'UNSAVED'
+
+export interface Group {
+  id: string
+  /** Kafka 가 부르는 이름 */
+  state: string
+  /** 이번 세대가 파티션을 나눈 방식 - 멤버가 없으면 빈 문자열 */
+  protocol: string
+  generation: number
+  /** 파티션을 나누는 멤버의 번호 - 없으면 빈 문자열 */
+  leader: string
+  /** 마지막으로 다시 나누게 된 이유 - 없으면 null */
+  cause: Cause | null
+  /** 그 이유가 된 멤버의 번호 - 한 명이 아니면 null */
+  causedBy: string | null
+  /** 다른 멤버를 기다리는 마감 시각 - 기다리는 중이 아니면 -1 */
+  waitUntil: number
+  members: Member[]
+  offsets: Committed[]
 }
 
 export interface State {
   requests: number
   topics: Topic[]
+  groups: Group[]
   connections: Connection[]
 }
 
@@ -89,11 +139,15 @@ export interface Exchange extends Base {
   error: string | null
   /** 응답 없이 접속을 닫은 이유 */
   problem: string | null
-  /** 새 메시지 없이 끝난 Fetch 가 이 접속에서 몇 번째 이어졌는지 - 아니면 0 */
-  emptyFetches: number
+  /** 화면 목록의 줄 - 되풀이된 요청은 처음 것의 순번 */
+  line: number
+  /** 가만히 있는 소비자가 되풀이하는 요청이 몇 번째인지 - 새 소식이면 0 */
+  repeats: number
   /** 읽히는 말로 옮긴 요청과 응답 */
   question: string
   answer: string
+  /** 요청이 가리키는 그룹 - 없으면 null */
+  group: string | null
   /** 요청이 가리키는 토픽 이름 - 앞의 20개까지 */
   topics: string[]
   /** 모든 토픽을 가리킴 - topics 는 비어 있음 */
@@ -101,15 +155,7 @@ export interface Exchange extends Base {
   refused: boolean
 }
 
-/** 화면 목록의 한 줄 */
-export interface Entry extends Exchange {
-  /** 이어진 빈 Fetch 는 처음 것의 순번 - 내용이 새 것으로 바뀌어도 같은 줄 */
-  line: number
-}
-
 export type ServerEvent = Opened | Closed | Exchange
-
-export type Item = Opened | Closed | Entry
 
 export interface WireField {
   depth: number

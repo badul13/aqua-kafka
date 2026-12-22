@@ -1,6 +1,8 @@
 import { memo, useState } from 'react'
 import { clockTime } from '../format'
+import { targetOf } from '../talks'
 import type { Talk, Turn } from '../talks'
+import type { Exchange } from '../types'
 
 /** 접속마다 보이는 요청 수 - 나머지는 펼쳐서 */
 const SHOWN = 6
@@ -10,19 +12,19 @@ export const Clients = memo(function Clients({
   talks,
   colors,
   picked,
-  topic,
+  related,
   onPick,
 }: {
   talks: Talk[]
   colors: Map<string, string>
   /** 고른 줄 */
   picked: number | null
-  /** 커서가 있는 토픽 - 관련 없는 요청은 흐리게 */
-  topic: string | null
+  /** 커서가 있는 그룹이나 토픽의 요청인지 - 아니면 흐리게, 커서가 없으면 null */
+  related: ((exchange: Exchange) => boolean) | null
   onPick: (line: number) => void
 }) {
   return talks.map((talk) => (
-    <Client key={talk.id} talk={talk} colors={colors} picked={picked} topic={topic} onPick={onPick} />
+    <Client key={talk.id} talk={talk} colors={colors} picked={picked} related={related} onPick={onPick} />
   ))
 })
 
@@ -30,13 +32,13 @@ function Client({
   talk,
   colors,
   picked,
-  topic,
+  related,
   onPick,
 }: {
   talk: Talk
   colors: Map<string, string>
   picked: number | null
-  topic: string | null
+  related: ((exchange: Exchange) => boolean) | null
   onPick: (line: number) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -59,7 +61,7 @@ function Client({
           turn={turn}
           colors={colors}
           on={picked !== null && turn.lines.includes(picked)}
-          dim={topic !== null && !turn.last.all && !turn.last.topics.includes(topic)}
+          dim={related !== null && !related(turn.last)}
           onPick={onPick}
         />
       ))}
@@ -82,8 +84,8 @@ function Row({
   onPick: (line: number) => void
 }) {
   const { last, times } = turn
-  const name = last.topics.length === 1 ? last.topics[0] : null
-  const color = name === null ? undefined : colors.get(name)
+  const target = targetOf(last)
+  const color = target?.topic ? colors.get(target.name) : 'var(--ink)'
   return (
     <button
       type="button"
@@ -92,10 +94,10 @@ function Row({
       onClick={() => onPick(last.line)}
     >
       <span className="question">{last.question}</span>
-      {name !== null && (
-        <span className="target" title={name}>
+      {target && (
+        <span className="target" title={target.name}>
           {color && <i style={{ background: color }} />}
-          {name || '빈 이름'}
+          {target.name || '빈 이름'}
         </span>
       )}
       {times > 1 && <span className="times">×{times.toLocaleString()}</span>}

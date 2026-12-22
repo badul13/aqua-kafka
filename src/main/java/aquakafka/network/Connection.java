@@ -29,6 +29,8 @@ final class Connection {
     volatile int requests;
     volatile String client = "";
     volatile String software = "";
+    /** 이 접속으로 그룹에 참가해 하트비트를 보내는 멤버의 번호 */
+    volatile String member = "";
     final ReadPositions reads = new ReadPositions();
 
     private final long openedAt = System.currentTimeMillis();
@@ -46,7 +48,7 @@ final class Connection {
     }
 
     ConnectionInfo info() {
-        return new ConnectionInfo(id, remote, openedAt, client, software, requests, reads.all());
+        return new ConnectionInfo(id, remote, openedAt, client, software, member, requests, reads.all());
     }
 
     /** 요청 하나가 다 모이면 길이 4바이트 포함 전체, 아직이면 null */

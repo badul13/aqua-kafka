@@ -1,4 +1,5 @@
 import { bytes, clockTime, duration } from '../format'
+import { targetOf } from '../talks'
 import type { Broker, Exchange } from '../types'
 import { useWire } from '../useWire'
 import { Message } from './Message'
@@ -18,12 +19,13 @@ export function Inside({
 }) {
   const wire = useWire(exchange.seq, broker?.startedAt)
   const apis = broker?.apis ?? []
+  const target = targetOf(exchange)
   return (
     <>
       <header className={'entry' + (exchange.refused ? ' refused' : '')}>
         <h1>
           {exchange.question}
-          {exchange.topics.length === 1 && <b>{exchange.topics[0] || '빈 이름'}</b>}
+          {target && <b>{target.name || '빈 이름'}</b>}
         </h1>
         <p className="result">{exchange.answer}</p>
         <dl>
@@ -47,9 +49,9 @@ export function Inside({
         {wire === 'gone' && <p className="none">보관 기간이 지난 요청</p>}
         {wire !== null && wire !== 'gone' && (
           <>
-            <Message key={'q' + wire.seq} title="받은 요청" message={wire.request} apis={apis} />
+            <Message key={'q' + wire.seq} title="받은 요청" message={wire.request} api={exchange.api} apis={apis} />
             {wire.response && (
-              <Message key={'s' + wire.seq} title="보낸 응답" message={wire.response} apis={apis} />
+              <Message key={'s' + wire.seq} title="보낸 응답" message={wire.response} api={exchange.api} apis={apis} />
             )}
             {!wire.response && !exchange.problem && <p className="none">응답 없음 · 클라이언트가 기다리지 않는 요청</p>}
           </>

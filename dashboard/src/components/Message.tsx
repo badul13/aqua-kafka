@@ -1,23 +1,38 @@
 import { memo, useMemo, useState } from 'react'
 import { bytes } from '../format'
-import { FIELD_GLOSS } from '../glossary'
+import { glossOf } from '../glossary'
 import type { Api, WireField, WireMessage } from '../types'
 
 /** 필드 옆에 바로 보이는 바이트 수 - 나머지는 개수로 */
-const SHOWN_BYTES = 10
-/** 묶음을 접었을 때 대신 보여 줄 필드 - 앞에 있는 것부터 */
-const KEY_FIELDS = ['Name', 'Topic', 'NodeId', 'PartitionIndex', 'Partition', 'Index', 'ApiKey', 'BaseOffset', 'Value']
+const SHOWN_BYTES = 8
+/** 묶음을 접었을 때 대신 보여 줄 필드 - 앞에 있는 것부터, 바로 아래에 없으면 더 안쪽에서 */
+const KEY_FIELDS = [
+  'Name',
+  'Topic',
+  'GroupId',
+  'MemberId',
+  'NodeId',
+  'PartitionIndex',
+  'Partition',
+  'Index',
+  'ApiKey',
+  'BaseOffset',
+  'Value',
+]
 /** 설명을 붙이지 않아도 되는 값 */
-const NAMELESS = ['Name', 'Topic', 'Value']
+const NAMELESS = ['Name', 'Topic', 'GroupId', 'MemberId', 'Value']
 
 /** 메시지 하나 - 필드마다 이름, 값, 그 값이 차지한 바이트 */
 export const Message = memo(function Message({
   title,
   message,
+  api,
   apis,
 }: {
   title: string
   message: WireMessage
+  /** 요청 종류 이름 */
+  api: string
   apis: Api[]
 }) {
   /** 기본 상태에서 뒤집은 묶음 */
@@ -38,10 +53,11 @@ export const Message = memo(function Message({
         index={i}
         field={field}
         open={item ? open : null}
-        summary={item && !open ? summary(fields.slice(i + 1, end), apis) : null}
+        gloss={glossOf(api, field.name)}
+        summary={item && !open ? summary(fields.slice(i + 1, end), api, apis) : null}
         // 하위 항목이 있으면 자기 몫은 앞쪽 개수 표기뿐
         data={item ? [] : hex.slice(field.start, end > i + 1 ? field.start + field.prefix : field.end)}
-        api={apiName(field, apis)}
+        named={apiName(field, apis)}
         bodyStart={i > 0 && field.start >= message.headerEnd && fields[i - 1].start < message.headerEnd}
         onFlip={(index) =>
           setFlipped((now) => {
@@ -72,20 +88,23 @@ const Row = memo(
   function Row({
     index,
     field,
+    gloss,
     open,
     summary,
     data,
-    api,
+    named,
     bodyStart,
     onFlip,
   }: {
     index: number
     field: WireField
+    gloss: string | undefined
     /** 접을 수 없는 줄이면 null */
     open: boolean | null
     summary: string | null
     data: string[]
-    api: string | null
+    /** 번호가 뜻하는 요청 종류 */
+    named: string | null
     bodyStart: boolean
     onFlip: (index: number) => void
   }) {
@@ -109,11 +128,11 @@ const Row = memo(
       <div className={'field' + border}>
         <span className="name" style={style}>
           {field.name}
-          <span className="note">{FIELD_GLOSS[field.name]}</span>
+          <span className="note">{gloss}</span>
         </span>
         <span className={'value' + (empty ? ' empty' : '')} title={field.value ?? undefined}>
           {valueText(field)}
-          {api && <span className="note">{api}</span>}
+          {named && <span className="note">{named}</span>}
         </span>
         <span className="bytes" title={data.length > SHOWN_BYTES ? data.join(' ') : undefined}>
           {data.slice(0, SHOWN_BYTES).map((pair, i) => (
@@ -127,7 +146,7 @@ const Row = memo(
     )
   },
   // 콜백은 매번 새로 만들지만 하는 일은 같음
-  (a, b) => a.field === b.field && a.open === b.open && a.summary === b.summary && a.api === b.api,
+  (a, b) => a.field === b.field && a.open === b.open && a.summary === b.summary && a.named === b.named,
 )
 
 /** 하위 항목이 끝나는 자리 */
@@ -146,10 +165,15 @@ function isOnly(item: WireField, next: WireField | undefined): boolean {
   return item.name === '[0]' && !(next?.depth === item.depth && next.type === 'struct')
 }
 
-function summary(children: WireField[], apis: Api[]): string {
-  for (const name of KEY_FIELDS) {
-    const field = children.find((child) => child.name === name && child.value !== null)
-    if (field) return apiName(field, apis) ?? (NAMELESS.includes(name) ? '' : (FIELD_GLOSS[name] ?? name) + ' ') + field.value
+function summary(children: WireField[], api: string, apis: Api[]): string {
+  const direct = children.filter((child) => child.depth === children[0].depth)
+  for (const fields of [direct, children]) {
+    for (const name of KEY_FIELDS) {
+      const field = fields.find((child) => child.name === name && child.value !== null)
+      if (!field) continue
+      const label = NAMELESS.includes(name) ? '' : (glossOf(api, name) ?? name) + ' '
+      return apiName(field, apis) ?? label + field.value
+    }
   }
   return ''
 }

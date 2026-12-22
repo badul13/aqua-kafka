@@ -3,8 +3,15 @@ import { useLayoutEffect, useRef, useState } from 'react'
 interface Shape {
   /** 고른 줄에서 브로커로 들어가는 띠 - 채움과 위아래 테두리 */
   inlet: { fill: string; edges: string } | null
-  /** 브로커에서 건드린 토픽으로 나가는 선 */
-  outlets: { name: string; path: string }[]
+  /** 브로커에서 건드린 그룹과 토픽으로 나가는 선 */
+  outlets: { key: string; color: string | undefined; path: string }[]
+}
+
+/** 선이 닿을 곳 - 오른쪽 구역의 data-group 또는 data-topic */
+export interface Target {
+  kind: 'group' | 'topic'
+  name: string
+  color: string | undefined
 }
 
 const NOTHING: Shape = { inlet: null, outlets: [] }
@@ -13,16 +20,7 @@ const NOTHING: Shape = { inlet: null, outlets: [] }
  * 세 구역 사이의 연결선 - 실제로 그려진 자리를 재서 이음
  * 부모(.stage)가 기준, 화면 밖으로 스크롤된 쪽은 생략
  */
-export function Links({
-  seq,
-  topics,
-  colors,
-}: {
-  seq: number
-  /** 건드린 토픽 */
-  topics: string[]
-  colors: Map<string, string>
-}) {
+export function Links({ seq, targets }: { seq: number; targets: Target[] }) {
   const svg = useRef<SVGSVGElement>(null)
   const [shape, setShape] = useState(NOTHING)
 
@@ -31,13 +29,15 @@ export function Links({
     const stage = svg.current?.parentElement
     if (!stage) return
     const update = () => {
-      const next = measure(stage, topics)
+      const next = measure(stage, targets)
       setShape((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next))
     }
     update()
     stage.addEventListener('scroll', update, { capture: true, passive: true })
     const resize = new ResizeObserver(update)
     resize.observe(stage)
+    // 묶음을 펼치면 구역의 크기는 그대로고 안쪽만 밀림
+    for (const part of stage.querySelectorAll('.topics > *')) resize.observe(part)
     return () => {
       stage.removeEventListener('scroll', update, { capture: true })
       resize.disconnect()
@@ -53,19 +53,13 @@ export function Links({
         </>
       )}
       {shape.outlets.map((outlet) => (
-        <path
-          key={seq + outlet.name}
-          className="outlet"
-          d={outlet.path}
-          pathLength={1}
-          stroke={colors.get(outlet.name)}
-        />
+        <path key={seq + outlet.key} className="outlet" d={outlet.path} pathLength={1} stroke={outlet.color} />
       ))}
     </svg>
   )
 }
 
-function measure(stage: HTMLElement, topics: string[]): Shape {
+function measure(stage: HTMLElement, targets: Target[]): Shape {
   const broker = stage.querySelector('.broker')
   const entry = stage.querySelector('.entry')
   if (!broker || !entry) return NOTHING
@@ -94,15 +88,19 @@ function measure(stage: HTMLElement, topics: string[]): Shape {
     }
   }
 
-  const heads = topics
-    .map((name) => ({ name, head: stage.querySelector('[data-topic="' + CSS.escape(name) + '"] h3') }))
+  const heads = targets
+    .map(({ kind, name, color }) => ({
+      key: kind + name,
+      color,
+      head: stage.querySelector('[data-' + kind + '="' + CSS.escape(name) + '"] h3'),
+    }))
     .filter((target) => target.head && visible(target.head))
-  const outlets = heads.flatMap(({ name, head }, i) => {
+  const outlets = heads.flatMap(({ key, color, head }, i) => {
     const rect = head!.getBoundingClientRect()
     const to = rect.left - origin.left
     if (to <= right) return []
     const start = top + 36 + (i - (heads.length - 1) / 2) * Math.min(6, 48 / heads.length)
-    return [{ name, path: curve(right, start, to, rect.top + rect.height / 2 - origin.top) }]
+    return [{ key, color, path: curve(right, start, to, rect.top + rect.height / 2 - origin.top) }]
   })
   return { inlet, outlets }
 }

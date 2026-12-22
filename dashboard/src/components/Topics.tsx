@@ -1,4 +1,5 @@
 import { memo, useState } from 'react'
+import { OFFSETS_TOPIC } from '../colors'
 import { clockTime, messageCount } from '../format'
 import type { Reader, Readers } from '../readers'
 import type { Partition, Topic } from '../types'
@@ -47,7 +48,10 @@ function TopicView({
 }) {
   const [open, setOpen] = useState(false)
   const [cells, ruler] = useCells()
-  const shown = open ? topic.partitions : topic.partitions.slice(0, SHOWN)
+  const internal = topic.name === OFFSETS_TOPIC
+  // 내부 토픽은 파티션이 50개라 대부분 비어 있음 - 그룹이 저장된 곳만
+  const first = internal ? topic.partitions.filter((partition) => partition.endOffset > 0) : topic.partitions
+  const shown = open ? topic.partitions : first.slice(0, SHOWN)
   const hidden = topic.partitions.length - shown.length
   return (
     <section
@@ -62,24 +66,25 @@ function TopicView({
           {topic.name}
         </span>
         <span className="note">
-          파티션 {topic.partitions.length.toLocaleString()} · 메시지 {messageCount(topic).toLocaleString()}
+          {internal ? '읽은 위치 저장소' : '파티션 ' + topic.partitions.length.toLocaleString()} · 메시지{' '}
+          {messageCount(topic).toLocaleString()}
         </span>
         <time>{clockTime(topic.createdAt).slice(0, 8)}</time>
       </h3>
       <ol>
-        {shown.map((partition) => (
+        {shown.map((partition, i) => (
           <PartitionView
             key={partition.index}
             partition={partition}
             readers={readers?.get(partition.index) ?? NO_READERS}
             cells={cells}
-            ruler={partition.index === 0 ? ruler : undefined}
+            ruler={i === 0 ? ruler : undefined}
           />
         ))}
       </ol>
       {hidden > 0 && (
         <button type="button" className="more" onClick={() => setOpen(true)}>
-          나머지 {hidden.toLocaleString()}개
+          {internal ? '빈 파티션' : '나머지'} {hidden.toLocaleString()}개
         </button>
       )}
     </section>
@@ -113,20 +118,21 @@ function PartitionView({
       </span>
       <span className="count">{count.toLocaleString()}</span>
       {readers.slice(0, SHOWN_READERS).map((reader) => (
-        <ReaderView key={reader.connection} reader={reader} first={first} partition={partition} />
+        <ReaderView key={reader.key} reader={reader} first={first} partition={partition} />
       ))}
       {hidden > 0 && <span className="reader note">소비자 {hidden.toLocaleString()}개 더</span>}
     </li>
   )
 }
 
-/** 소비자 하나 - 읽은 데까지 선, 줄에서 밀려난 자리면 왼쪽 화살표 */
+/** 소비자 하나 - 읽은 데까지 선, 그룹이 저장한 위치에 고리, 줄에서 밀려난 자리면 왼쪽 화살표 */
 function ReaderView({ reader, first, partition }: { reader: Reader; first: number; partition: Partition }) {
+  const { offset, saved, left } = reader
   // 지워졌거나 아직 없는 오프셋을 물을 수도 있음 - 남아 있는 범위 안으로
-  const at = Math.min(Math.max(reader.offset, partition.startOffset), partition.endOffset)
-  const left = partition.endOffset - at
+  const inside = (at: number) => Math.min(Math.max(at, partition.startOffset), partition.endOffset)
+  const at = inside(offset ?? saved ?? 0)
   return (
-    <span className="reader">
+    <span className={'reader' + (offset === null ? ' idle' : '')}>
       {at < first ? (
         <svg className="before" viewBox="0 0 6 8" width="6" height="8" aria-hidden="true">
           <path d="M6 0 0 4 6 8Z" />
@@ -134,10 +140,15 @@ function ReaderView({ reader, first, partition }: { reader: Reader; first: numbe
       ) : (
         <span className="read" style={{ width: (at - first) * CELL }} />
       )}
-      <span className="reader-name" title={reader.client}>
-        {reader.client || '이름 없는 접속'}
+      {saved !== null && inside(saved) >= first && (
+        <span className="saved" style={{ left: (inside(saved) - first) * CELL }} />
+      )}
+      <span className="reader-name" title={reader.name}>
+        {reader.name}
       </span>
-      <span className="note">오프셋 {reader.offset.toLocaleString()}</span>
+      {reader.tail && <span className="tail">{reader.tail}</span>}
+      {offset !== null && <span className="note">오프셋 {offset.toLocaleString()}</span>}
+      {saved !== null && <span className="note saved-at">저장 {saved.toLocaleString()}</span>}
       <span className={'left' + (left > 0 ? ' behind' : '')}>
         {left > 0 ? left.toLocaleString() + '건 남음' : '모두 읽음'}
       </span>

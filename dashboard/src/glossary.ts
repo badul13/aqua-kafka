@@ -1,7 +1,7 @@
 // 필드 이름 옆 한글 설명 - Kafka 이름은 그대로, 설명만 흐리게
 
 /** 메시지 필드 - 화면에 나오는 이름만 */
-export const FIELD_GLOSS: Record<string, string> = {
+const FIELD_GLOSS: Record<string, string> = {
   Size: '뒤따르는 길이',
   RequestApiKey: '요청 종류',
   RequestApiVersion: '요청 버전',
@@ -104,4 +104,58 @@ export const FIELD_GLOSS: Record<string, string> = {
   HeaderCount: '헤더 수',
   HeaderKey: '헤더 이름',
   HeaderValue: '헤더 값',
+  GroupId: '그룹 이름',
+  SessionTimeoutMs: '끊김 판정 시간',
+  RebalanceTimeoutMs: '재참가 한도',
+  MemberId: '멤버 번호',
+  MemberEpoch: '멤버 세대',
+  GroupInstanceId: '고정 멤버 이름',
+  ProtocolType: '그룹 종류',
+  Protocols: '가능한 배정 방식',
+  ProtocolName: '고른 배정 방식',
+  Metadata: '구독 정보',
+  UserData: '덧붙인 정보',
+  OwnedPartitions: '이미 맡은 파티션',
+  Reason: '이유',
+  GenerationId: '세대',
+  Leader: '리더 멤버',
+  SkipAssignment: '배정 생략',
+  Members: '멤버 목록',
+  Assignment: '맡은 파티션',
+  AssignedPartitions: '토픽별 파티션',
+  Version: '형식 버전',
+  GenerationIdOrMemberEpoch: '세대',
+  RetentionTimeMs: '보관 시간',
+  CommittedOffset: '저장한 오프셋',
+  CommittedLeaderEpoch: '저장 때 교체 횟수',
+  CommittedMetadata: '메모',
+  Groups: '그룹 목록',
+  PartitionIndexes: '파티션 번호 목록',
+  RequireStable: '확정된 것만',
+  KeyType: '찾는 대상 종류',
+  CoordinatorKeys: '찾는 이름 목록',
+  Coordinators: '담당 브로커 목록',
+  GroupState: '그룹 상태',
+  GroupType: '그룹 방식',
+  ProtocolData: '고른 배정 방식',
+  ClientHost: '클라이언트 주소',
+  MemberMetadata: '구독 정보',
+  MemberAssignment: '맡은 파티션',
+  AuthorizedOperations: '그룹 허용 동작',
+  IncludeAuthorizedOperations: '그룹 권한 포함',
+  StatesFilter: '상태 조건',
+  TypesFilter: '종류 조건',
+  GroupsNames: '지울 그룹',
+  Results: '그룹별 결과',
+}
+
+/** 요청 종류에 따라 뜻이 다른 이름 */
+const API_GLOSS: Record<string, Record<string, string>> = {
+  FindCoordinator: { Key: '찾는 이름' },
+  SyncGroup: { Assignments: '멤버별 배정' },
+  OffsetFetch: { Metadata: '메모' },
+}
+
+export function glossOf(api: string, field: string): string | undefined {
+  return API_GLOSS[api]?.[field] ?? FIELD_GLOSS[field]
 }

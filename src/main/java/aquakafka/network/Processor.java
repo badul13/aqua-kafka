@@ -167,6 +167,11 @@ final class Processor implements Runnable {
             if (header.api() == Api.API_VERSIONS && body != null && header.version() >= 3) {
                 connection.software = body.string("ClientSoftwareName") + " " + body.string("ClientSoftwareVersion");
             }
+            switch (header.api()) {
+                case JOIN_GROUP, SYNC_GROUP, HEARTBEAT -> connection.member = body.string("MemberId");
+                default -> {
+                }
+            }
             return new Request(this, connection, header, body, frame, receivedAt, started);
         } catch (InvalidRequestException e) {
             recorder.rejected(connection.id, receivedAt, frame, e.getMessage());

@@ -380,7 +380,7 @@ button.follow {
 
 .field {
   display: grid;
-  grid-template-columns: minmax(0, 11fr) minmax(0, 8fr) 232px;
+  grid-template-columns: minmax(0, 12fr) minmax(0, 8fr) 190px;
   gap: 16px;
   width: 100%;
   padding: 3px 12px 3px 0;
@@ -457,13 +457,165 @@ button.follow {
   color: var(--soft);
 }
 
-/* 토픽 - 파티션 한 줄에 메시지 하나가 한 칸 */
+/* 오른쪽 구역 - 컨슈머 그룹 아래에 토픽 */
 
 .topics {
   grid-column: 5;
   scrollbar-gutter: stable;
   padding: 0 24px 32px 0;
 }
+
+.topics .head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 0 12px;
+  background: var(--ground);
+}
+
+/* 구역을 세로로 쌓는 폭에서만 */
+.topics .stacked {
+  display: none;
+}
+
+.group {
+  --line: var(--ink);
+  position: relative;
+  container-type: inline-size;
+  padding-bottom: 22px;
+}
+
+.group header {
+  display: flex;
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 4px 0 6px;
+}
+
+.state,
+.generation {
+  flex: none;
+  font-size: 12px;
+}
+
+.state .note {
+  margin-left: 5px;
+}
+
+.generation {
+  margin-left: auto;
+}
+
+/* 파티션을 다시 나누는 동안 */
+.moving .state,
+.moving .reason {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.reason {
+  padding: 0 0 4px 10px;
+  font-size: 12px;
+  word-break: keep-all;
+  color: var(--soft);
+}
+
+.group ul {
+  list-style: none;
+}
+
+.group li {
+  display: grid;
+  /* 이름 폭을 고정해 줄마다 칸이 같은 자리에서 시작 */
+  grid-template-columns: 42% minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 3px 0 3px 10px;
+}
+
+.member {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.member-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.member .note,
+.tail {
+  flex: none;
+}
+
+.unowned .member {
+  color: var(--soft);
+}
+
+.cells {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+/* 맡은 파티션 하나 - 토픽 색 */
+.cells i {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 12px;
+  text-align: center;
+  background: color-mix(in srgb, var(--line) 28%, var(--surface));
+  border-left: 3px solid var(--line);
+}
+
+/* 좁으면 상태와 파티션 칸을 이름 아래 줄로 */
+@container (max-width: 400px) {
+  .group header {
+    flex-wrap: wrap;
+  }
+
+  .group h3 {
+    flex: 1 1 0;
+  }
+
+  .state {
+    order: 1;
+    flex-basis: 100%;
+    padding-left: 10px;
+  }
+
+  .group li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .cells {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+
+/* 주인을 기다리는 파티션 */
+.unowned .cells i {
+  background: var(--surface);
+}
+
+.moving .cells {
+  opacity: 0.55;
+}
+
+.group .left {
+  font-size: 12px;
+}
+
+.left.lost {
+  font-weight: 600;
+  color: var(--bad);
+}
+
+/* 토픽 - 파티션 한 줄에 메시지 하나가 한 칸 */
 
 .topic {
   padding-bottom: 22px;
@@ -474,10 +626,19 @@ button.follow {
   align-items: baseline;
   gap: 8px;
   padding: 4px 0 6px 10px;
-  border-left: 0;
+}
+
+/* 이름 앞의 표식 - 요청에서 나온 선이 닿는 자리 */
+.group h3,
+.topic h3 {
   background: linear-gradient(var(--line), var(--line)) left center / 4px 14px no-repeat;
 }
 
+.group h3 {
+  padding-left: 10px;
+}
+
+.group h3,
 .topic-name {
   min-width: 0;
   overflow: hidden;
@@ -588,6 +749,25 @@ button.follow {
   background: var(--ink);
 }
 
+/* 그룹은 있는데 지금 읽는 소비자가 없음 - 저장한 위치까지만 흐린 선 */
+.idle .read,
+.idle .read::after {
+  background: var(--faint);
+}
+
+/* 그룹이 저장한 위치 */
+.saved {
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 8px;
+  margin-left: -3px;
+  background: var(--ground);
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  transition: left 0.12s linear;
+}
+
 /* 줄에 보이는 칸보다 앞쪽을 읽는 중 */
 .before {
   position: absolute;
@@ -621,11 +801,20 @@ button.follow {
   padding-inline: 32px;
 }
 
+.group .more,
+.topics > .more {
+  padding-inline: 10px;
+}
+
+.topics > .more {
+  margin-bottom: 18px;
+}
+
 /* 노트북 폭 - 바이트는 짧게 */
 
 @media (max-width: 1500px) {
   .field {
-    grid-template-columns: minmax(0, 11fr) minmax(0, 8fr) 140px;
+    grid-template-columns: minmax(0, 12fr) minmax(0, 8fr) 140px;
   }
 }
 
@@ -653,8 +842,22 @@ button.follow {
   }
 
   .bytes,
-  .topic time {
+  .topic time,
+  .note + .saved-at {
     display: none;
+  }
+
+  /* 자리가 모자라면 이름보다 설명을 먼저 줄임 */
+  .topic-name {
+    flex: none;
+    max-width: 100%;
+  }
+
+  .topic h3 .note {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* 자리가 모자라면 토픽 이름보다 답을 먼저 줄임 */
@@ -712,6 +915,10 @@ button.follow {
 
   .topics {
     padding-inline: 16px;
+  }
+
+  .topics .stacked {
+    display: flex;
   }
 }
 

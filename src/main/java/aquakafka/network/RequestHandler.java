@@ -2,6 +2,7 @@ package aquakafka.network;
 
 import aquakafka.broker.Broker;
 import aquakafka.observe.Recorder;
+import aquakafka.protocol.Api;
 import aquakafka.protocol.Struct;
 
 import java.util.concurrent.BlockingQueue;
@@ -49,6 +50,10 @@ final class RequestHandler implements Runnable {
 
     /** 보류했던 응답이면 새 메시지를 저장한 스레드, 마지막 멤버를 처리한 스레드, 시간 초과 스레드에서 */
     private void respond(Request request, Struct result) {
+        if (request.header().api() == Api.JOIN_GROUP) {
+            // 번호 없이 바로 참가하는 고정 멤버와 옛 버전
+            request.connection().member = result.string("MemberId");
+        }
         boolean expected = Broker.expectsResponse(request.header(), request.body());
         byte[] response = expected ? request.header().response(result) : NO_RESPONSE;
         // 보내기 전에 기록 - 응답을 받은 클라이언트의 접속 종료보다 앞 순번
