@@ -3,6 +3,8 @@ package aquakafka.broker;
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.TopicNames;
 import aquakafka.protocol.Uuids;
+import aquakafka.replica.Replica;
+import aquakafka.replica.Replicas;
 import aquakafka.storage.LogConfig;
 import aquakafka.storage.LogManager;
 import aquakafka.storage.PartitionLog;
@@ -28,14 +30,16 @@ public final class Topics {
     private final int nodeId;
     private final LogConfig config;
     private final LogManager logs;
+    private final Replicas replicas;
     private final Map<String, Topic> byName = new ConcurrentSkipListMap<>();
     private final Map<UUID, Topic> byId = new ConcurrentHashMap<>();
     private volatile ClusterImage cluster = ClusterImage.EMPTY;
 
-    Topics(int nodeId, LogConfig config, LogManager logs) {
+    Topics(int nodeId, LogConfig config, LogManager logs, Replicas replicas) {
         this.nodeId = nodeId;
         this.config = config;
         this.logs = logs;
+        this.replicas = replicas;
     }
 
     /**
@@ -44,6 +48,7 @@ public final class Topics {
      * @param changed 바뀐 토픽마다 - 요청에 보이기 전에
      */
     void update(ClusterImage next, Consumer<Topic> changed) {
+        replicas.update(next);
         for (ClusterImage.TopicInfo topic : next.topics()) {
             if (cluster.topic(topic.id()) != topic) {
                 Topic updated = open(topic, byId.get(topic.id()));
@@ -53,6 +58,7 @@ public final class Topics {
             }
         }
         cluster = next;
+        replicas.follow();
     }
 
     /** @param before 지금까지의 모습 - 처음이면 null */
@@ -63,23 +69,26 @@ public final class Topics {
         List<Topic.Partition> partitions = new ArrayList<>(topic.partitions().size());
         for (ClusterImage.Partition assigned : topic.partitions()) {
             Topic.Partition known = before == null ? null : before.partition(assigned.index());
-            PartitionLog log = known == null ? null : known.log();
-            if (log == null && assigned.replicas().contains(nodeId)) {
-                log = open(topic.name(), assigned.index(), own);
+            Replica replica = known == null ? null : known.replica();
+            if (replica != null) {
+                replica.assign(assigned);
+            } else if (assigned.replicas().contains(nodeId)) {
+                replica = open(topic, assigned, own);
             }
-            partitions.add(new Topic.Partition(assigned, assigned.leader() == nodeId, log));
+            partitions.add(new Topic.Partition(assigned, assigned.leader() == nodeId, replica));
         }
         return new Topic(topic.name(), topic.id(), topic.createdAt(), List.copyOf(partitions));
     }
 
     /** @return 못 열면 null - 그 파티션만 사용 불가 */
-    private PartitionLog open(String topic, int partition, LogConfig config) {
+    private Replica open(ClusterImage.TopicInfo topic, ClusterImage.Partition assigned, LogConfig config) {
         try {
-            PartitionLog log = logs.open(topic, partition, config);
+            PartitionLog log = logs.open(topic.name(), assigned.index(), config);
             logs.add(log);
-            return log;
+            return replicas.add(topic, assigned, log);
         } catch (IOException | RuntimeException e) {
-            System.err.printf("[aqua-kafka] %s-%d 열기 실패 - 이 파티션은 사용 불가: %s%n", topic, partition, e);
+            System.err.printf("[aqua-kafka] %s-%d 열기 실패 - 이 파티션은 사용 불가: %s%n", topic.name(),
+                    assigned.index(), e);
             return null;
         }
     }

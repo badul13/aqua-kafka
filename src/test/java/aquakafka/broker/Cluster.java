@@ -1,6 +1,7 @@
 package aquakafka.broker;
 
 import aquakafka.cluster.ClusterConfig;
+import aquakafka.cluster.ReplicationConfig;
 import aquakafka.group.GroupConfig;
 import aquakafka.network.SocketServer;
 import aquakafka.observe.Recorder;
@@ -34,6 +35,13 @@ final class Cluster implements AutoCloseable {
     private final Path data;
     private final List<Voter> voters = new ArrayList<>();
     private final Map<Integer, Running> running = new TreeMap<>();
+    /** 다음에 켜는 브로커부터 - 뒤처진 사본은 바로 제외되지 않게 길게 */
+    ReplicationConfig replication = replication(1, 10_000);
+    LogConfig log = LogConfig.DEFAULT;
+
+    static ReplicationConfig replication(int minIsr, int lagTimeMax) {
+        return new ReplicationConfig(1, 3, minIsr, lagTimeMax, 100, 50);
+    }
 
     Cluster(Path data, int size) throws IOException {
         this.data = data;
@@ -54,7 +62,7 @@ final class Cluster implements AutoCloseable {
             Voter self = voters.get(id - 1);
             SocketServer sockets = new SocketServer(self.host(), self.port(), new Recorder());
             Node node = new Node(new Node.Config(data.resolve("node-" + id), "cluster", self.host(), self.port(), true,
-                    new ClusterConfig(id, voters, TIMING, SESSION, HEARTBEAT, 1), LogConfig.DEFAULT,
+                    new ClusterConfig(id, voters, TIMING, SESSION, HEARTBEAT, 1, replication), log,
                     new GroupConfig(3, 0, 1, 60_000, 10, 60_000, 60_000)));
             sockets.start(node.broker());
             node.start();

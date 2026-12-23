@@ -4,6 +4,7 @@ import aquakafka.observe.ConnectionInfo;
 import aquakafka.observe.Recorder;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.Codec;
+import aquakafka.protocol.FetchSource;
 import aquakafka.protocol.InvalidRequestException;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Spans;
@@ -15,6 +16,7 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -32,6 +34,8 @@ final class Processor implements Runnable {
     /** connections.max.idle.ms 기본값 */
     private static final long MAX_IDLE_NANOS = 600_000L * 1_000_000;
     private static final long POLL_MILLIS = 300;
+    /** 다른 브로커가 사본을 채울 때도 쓰는 요청 */
+    private static final Set<Api> READS = Set.of(Api.FETCH, Api.LIST_OFFSETS);
 
     /** @param bytes null 이면 응답 없이 접속 종료 */
     private record Response(Connection connection, byte[] bytes) {
@@ -163,7 +167,8 @@ final class Processor implements Runnable {
             connection.client = header.clientId();
             Struct body = header.unsupportedVersion() ? null
                     : Codec.read(header.api().request(), header.version(), in, Spans.NONE);
-            connection.fromBroker = header.api().internal() || header.api() == Api.FETCH && replicaId(body) >= 0;
+            connection.fromBroker |= header.api().internal()
+                    || READS.contains(header.api()) && FetchSource.of(body).follower();
             announce(connection);
             if (header.api() == Api.API_VERSIONS && body != null && header.version() >= 3) {
                 connection.software = body.string("ClientSoftwareName") + " " + body.string("ClientSoftwareVersion");
@@ -179,12 +184,6 @@ final class Processor implements Runnable {
             recorder.rejected(connection.id, receivedAt, frame, e.getMessage());
             throw e;
         }
-    }
-
-    /** 읽어 가는 쪽이 브로커면 그 번호, 소비자면 -1 */
-    private static int replicaId(Struct fetch) {
-        Struct state = fetch.struct("ReplicaState");
-        return Math.max(fetch.int32("ReplicaId"), state == null ? -1 : state.int32("ReplicaId"));
     }
 
     private void announce(Connection connection) {

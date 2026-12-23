@@ -193,10 +193,14 @@ final class Membership {
         }
         if (joining.version < SKIP_ASSIGNMENT_VERSION) {
             // 배정을 건너뛰라고 할 수 없는 버전 - 옛 번호를 리더로 알려 다시 나누지 않게
-            return completedFuture(joined(group, member, false).set("Leader", oldLeader));
+            return afterCommit(joined(group, member, false).set("Leader", oldLeader));
         }
         boolean leads = group.leads(member);
-        return completedFuture(joined(group, member, leads).set("SkipAssignment", leads));
+        return afterCommit(joined(group, member, leads).set("SkipAssignment", leads));
+    }
+
+    private CompletableFuture<Struct> afterCommit(Struct joined) {
+        return shard.afterCommit(joined, error -> refusal(NO_MEMBER, error));
     }
 
     /** @param withMembers 파티션을 나눌 리더에게만 */
@@ -368,14 +372,30 @@ final class Membership {
     private void assign(Group group, Map<String, ByteBuffer> assignments) {
         ErrorCode saved = save(group, assignments);
         if (saved != ErrorCode.NONE) {
-            answerSyncs(group, saved);
-            prepare(group, Cause.UNSAVED, null);
+            startOver(group, saved);
             return;
         }
-        group.members().forEach(member ->
-                member.assignment = assignments.getOrDefault(member.id, Member.NOTHING));
-        group.moveTo(GroupState.STABLE, System.currentTimeMillis());
-        answerSyncs(group, ErrorCode.NONE);
+        int generation = group.generation();
+        shard.whenCommitted(error -> {
+            if (!group.in(GroupState.COMPLETING_REBALANCE) || generation != group.generation()) {
+                // 기다리는 사이에 다시 나누기 시작함 - 이 배정은 옛것
+                return;
+            }
+            if (error != ErrorCode.NONE) {
+                startOver(group, error);
+                return;
+            }
+            group.members().forEach(member ->
+                    member.assignment = assignments.getOrDefault(member.id, Member.NOTHING));
+            group.moveTo(GroupState.STABLE, System.currentTimeMillis());
+            answerSyncs(group, ErrorCode.NONE);
+        });
+    }
+
+    /** 배정을 저장하지 못함 */
+    private void startOver(Group group, ErrorCode error) {
+        answerSyncs(group, error);
+        prepare(group, Cause.UNSAVED, null);
     }
 
     private void answerSyncs(Group group, ErrorCode error) {

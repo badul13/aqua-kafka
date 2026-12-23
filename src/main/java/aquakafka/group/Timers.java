@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 final class Timers {
 
     enum Kind {
-        HEARTBEAT, JOIN, SYNC, EXPIRY
+        HEARTBEAT, JOIN, SYNC, EXPIRY, COMMIT
     }
 
     /** @param member 그룹 전체의 일이면 빈 문자열 */

@@ -1,5 +1,7 @@
 package aquakafka.broker;
 
+import static java.util.concurrent.CompletableFuture.completedFuture;
+
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupCoordinator;
@@ -12,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /** 그룹 요청 중 토픽도 함께 봐야 하는 것 - 맡은 브로커 찾기와 오프셋 (KafkaApis) */
@@ -96,27 +99,31 @@ final class GroupHandler {
         };
     }
 
-    Struct commit(int version, Struct body) {
+    CompletableFuture<Struct> commit(int version, Struct body) {
         Results results = new Results(version >= TOPIC_ID_VERSION);
         List<Struct> valid = existing(body.structs("Topics"), version >= TOPIC_ID_VERSION, results);
-        if (!valid.isEmpty()) {
-            results.addAll(groups.commit(version, new Struct().set("GroupId", body.string("GroupId"))
-                    .set("GenerationIdOrMemberEpoch", body.int32("GenerationIdOrMemberEpoch"))
-                    .set("MemberId", body.string("MemberId")).set("GroupInstanceId", body.string("GroupInstanceId"))
-                    .set("RetentionTimeMs", body.int64("RetentionTimeMs")).set("Topics", valid)));
+        if (valid.isEmpty()) {
+            return completedFuture(new Struct().set("Topics", results.topics()));
         }
-        return new Struct().set("Topics", results.topics());
+        return groups.commit(version, new Struct().set("GroupId", body.string("GroupId"))
+                .set("GenerationIdOrMemberEpoch", body.int32("GenerationIdOrMemberEpoch"))
+                .set("MemberId", body.string("MemberId")).set("GroupInstanceId", body.string("GroupInstanceId"))
+                .set("RetentionTimeMs", body.int64("RetentionTimeMs")).set("Topics", valid)).thenApply(committed -> {
+            results.addAll(committed);
+            return new Struct().set("Topics", results.topics());
+        });
     }
 
-    Struct delete(Struct body) {
+    CompletableFuture<Struct> delete(Struct body) {
         Results results = new Results(false);
         List<Struct> valid = existing(body.structs("Topics"), false, results);
-        Struct response = groups.deleteOffsets(body.string("GroupId"), valid);
-        if (response.int16("ErrorCode") != 0) {
-            return response;
-        }
-        results.addAll(response.structs("Topics"));
-        return response.set("Topics", results.topics());
+        return groups.deleteOffsets(body.string("GroupId"), valid).thenApply(response -> {
+            if (response.int16("ErrorCode") != 0) {
+                return response;
+            }
+            results.addAll(response.structs("Topics"));
+            return response.set("Topics", results.topics());
+        });
     }
 
     /**
@@ -184,17 +191,18 @@ final class GroupHandler {
         }
     }
 
-    Struct fetch(int version, Struct body) {
+    CompletableFuture<Struct> fetch(int version, Struct body) {
         if (version >= MANY_GROUPS_VERSION) {
-            return new Struct().set("Groups", body.structs("Groups").stream()
+            return GroupCoordinator.all(body.structs("Groups").stream()
                     .map(group -> fetch(version, group.string("GroupId"), group.structs("Topics"))
-                            .set("GroupId", group.string("GroupId"))).toList());
+                            .thenApply(found -> found.set("GroupId", group.string("GroupId")))).toList())
+                    .thenApply(found -> new Struct().set("Groups", found));
         }
         return fetch(version, body.string("GroupId"), body.structs("Topics"));
     }
 
     /** @param asked null 이면 커밋한 것 전부 */
-    private Struct fetch(int version, String groupId, List<Struct> asked) {
+    private CompletableFuture<Struct> fetch(int version, String groupId, List<Struct> asked) {
         boolean byId = version >= TOPIC_ID_VERSION;
         List<Struct> known = asked;
         List<Struct> unknown = new ArrayList<>();
@@ -210,7 +218,12 @@ final class GroupHandler {
                 }
             }
         }
-        Struct response = groups.fetch(groupId, known);
+        return groups.fetch(groupId, known).thenApply(response -> found(version, asked, unknown, response));
+    }
+
+    /** @param unknown 번호를 모르는 토픽의 결과 */
+    private Struct found(int version, List<Struct> asked, List<Struct> unknown, Struct response) {
+        boolean byId = version >= TOPIC_ID_VERSION;
         int error = response.int16("ErrorCode");
         if (error != 0) {
             return version >= GROUP_ERROR_VERSION ? response : new Struct().set("Topics",

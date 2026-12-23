@@ -26,6 +26,8 @@ public final class PartitionLog implements AutoCloseable {
     /** 지우기로 한 파일을 실제로 지울 때까지 - 읽던 요청이 끝날 시간 (file.delete.delay.ms) */
     private static final long DELETE_DELAY_MILLIS = 60_000;
     private static final ByteBuffer EMPTY = ByteBuffer.allocate(0);
+    /** 사본을 기다리지 않는 로그 - 저장하는 대로 보임 */
+    private static final long EVERYTHING = Long.MAX_VALUE;
 
     /**
      * 저장이 끝난 자리
@@ -37,8 +39,11 @@ public final class PartitionLog implements AutoCloseable {
     private record End(long offset, long segment, int position) {
     }
 
-    /** @param logAppendTime 중복이면 처음 저장한 배치의 시각, 아니면 -1 */
-    public record Appended(long baseOffset, long logAppendTime) {
+    /**
+     * @param nextOffset    저장한 배치의 다음 자리
+     * @param logAppendTime 중복이면 처음 저장한 배치의 시각, 아니면 -1
+     */
+    public record Appended(long baseOffset, long nextOffset, long logAppendTime) {
     }
 
     /**
@@ -51,10 +56,12 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     /**
-     * @param startOffset 읽은 시점의 처음
-     * @param endOffset   읽은 시점의 끝
+     * @param startOffset   읽은 시점의 처음
+     * @param highWatermark 읽은 시점에 소비자에게 보이던 데까지
+     * @param endOffset     읽은 시점의 끝
      */
-    public record Slice(ByteBuffer records, Position position, long startOffset, long endOffset) {
+    public record Slice(ByteBuffer records, Position position, long startOffset, long highWatermark,
+                        long endOffset) {
     }
 
     /** @param leaderEpoch 그 메시지를 받은 리더의 교체 횟수 */
@@ -80,13 +87,12 @@ public final class PartitionLog implements AutoCloseable {
     private final NavigableMap<Long, Segment> segments = new ConcurrentSkipListMap<>();
     /** 이름만 바꾸고 아직 안 지운 파일 */
     private final Set<Segment> retired = ConcurrentHashMap.newKeySet();
-    private final Set<Runnable> watchers = ConcurrentHashMap.newKeySet();
     private volatile long startOffset;
     private volatile End end = new End(0, 0, 0);
     /** 이 앞까지는 디스크에 있음 - 갑자기 꺼져도 다시 검사하지 않음 */
     private volatile long recoveryPoint;
-    /** 이 앞까지만 소비자에게 보임 - 끝보다 크면 끝까지 */
-    private volatile long highWatermark = Long.MAX_VALUE;
+    /** 이 앞까지만 소비자에게 보임 */
+    private volatile long highWatermark = EVERYTHING;
     /** 끝을 잘라 낸 횟수 - 디스크에 쓰는 사이에 잘렸는지 확인용 */
     private int truncations;
     private boolean closed;
@@ -142,16 +148,12 @@ public final class PartitionLog implements AutoCloseable {
      * @throws BatchRejected 저장하지 않은 이유
      */
     public Appended append(RecordBatch batch, int leaderEpoch) throws IOException {
-        Appended appended = write(BatchValidator.validate(batch), leaderEpoch);
-        watchers.forEach(Runnable::run);
-        return appended;
+        return write(BatchValidator.validate(batch), leaderEpoch);
     }
 
     /** 브로커가 만든 배치 - 클라이언트가 보낸 것에 하는 검사 없이 */
     public Appended appendOwn(RecordBatch batch, int leaderEpoch) throws IOException {
-        Appended appended = write(batch, leaderEpoch);
-        watchers.forEach(Runnable::run);
-        return appended;
+        return write(batch, leaderEpoch);
     }
 
     /**
@@ -168,7 +170,6 @@ public final class PartitionLog implements AutoCloseable {
             }
             writeCopied(batch);
         }
-        watchers.forEach(Runnable::run);
     }
 
     private synchronized void writeCopied(RecordBatch batch) throws IOException {
@@ -206,14 +207,15 @@ public final class PartitionLog implements AutoCloseable {
         if (batch.hasProducerId()) {
             ProducerStates.Stored duplicate = producers.duplicateOf(batch);
             if (duplicate != null) {
-                return new Appended(duplicate.baseOffset(), duplicate.maxTimestamp());
+                return new Appended(duplicate.baseOffset(), duplicate.baseOffset() + batch.lastOffsetDelta() + 1,
+                        duplicate.maxTimestamp());
             }
             producers.check(batch);
         }
         batch.place(end.offset, leaderEpoch);
         epochs.assign(leaderEpoch, end.offset);
         store(batch, active);
-        return new Appended(batch.baseOffset(), -1);
+        return new Appended(batch.baseOffset(), end.offset, -1);
     }
 
     private Segment activeFor(RecordBatch batch) throws IOException {
@@ -256,6 +258,7 @@ public final class PartitionLog implements AutoCloseable {
         long next = last.truncate(offset);
         end = new End(next, last.baseOffset(), last.size());
         recoveryPoint = Math.min(recoveryPoint, next);
+        lowerHighWatermark(next);
         epochs.truncateFromEnd(next);
         producers.forgetAfter(directory, next);
         loader().restoreProducers(next);
@@ -271,6 +274,7 @@ public final class PartitionLog implements AutoCloseable {
         }
         segments.clear();
         recoveryPoint = Math.min(recoveryPoint, offset);
+        lowerHighWatermark(offset);
         startAt(offset);
         epochs.clear();
         producers.forgetAfter(directory, -1);
@@ -328,7 +332,7 @@ public final class PartitionLog implements AutoCloseable {
      *
      * @return 지운 파일 수
      */
-    synchronized int deleteOld(long now) throws IOException {
+    public synchronized int deleteOld(long now) throws IOException {
         if (closed) {
             return 0;
         }
@@ -416,21 +420,25 @@ public final class PartitionLog implements AutoCloseable {
 
     /** 모든 사본에 있어 소비자에게 보이는 데까지 */
     public long highWatermark() {
-        return Math.min(highWatermark, end.offset);
+        return visible(end);
     }
 
-    /** @return 앞으로 나아갔으면 true - 기다리던 읽기를 깨움 */
-    public boolean highWatermark(long offset) {
-        long before;
-        synchronized (this) {
-            before = highWatermark();
-            highWatermark = offset;
+    private long visible(End end) {
+        return Math.max(startOffset, Math.min(highWatermark, end.offset));
+    }
+
+    /** @return 앞으로 나아갔으면 true */
+    public synchronized boolean highWatermark(long offset) {
+        long before = highWatermark();
+        highWatermark = Math.min(offset, end.offset);
+        return highWatermark() > before;
+    }
+
+    /** 잘라 낸 자리에 새로 쓴 메시지가 확인 없이 보이지 않게 */
+    private void lowerHighWatermark(long offset) {
+        if (highWatermark != EVERYTHING) {
+            highWatermark = Math.min(highWatermark, offset);
         }
-        boolean advanced = highWatermark() > before;
-        if (advanced) {
-            watchers.forEach(Runnable::run);
-        }
-        return advanced;
     }
 
     /** 마지막 메시지의 리더 교체 횟수 - 없으면 -1 */
@@ -453,20 +461,33 @@ public final class PartitionLog implements AutoCloseable {
         return epochs.endOf(epoch, end.offset);
     }
 
+    /** 끝까지 - 소비자에게 아직 안 보이는 것도 */
+    public Slice read(long offset, int maxBytes, boolean atLeastOne) throws IOException {
+        return read(offset, maxBytes, atLeastOne, false);
+    }
+
     /**
      * offset 이 들어 있는 배치부터 그 파일 끝까지 - 크기 상한에서 잘려 마지막 배치가 모자랄 수 있음
      *
-     * @param atLeastOne 첫 배치가 상한보다 커도 온전히
+     * @param atLeastOne  첫 배치가 상한보다 커도 온전히
+     * @param visibleOnly 소비자에게 보이는 데까지만
      * @return offset 이 범위 밖이면 null
      */
-    public Slice read(long offset, int maxBytes, boolean atLeastOne) throws IOException {
+    public Slice read(long offset, int maxBytes, boolean atLeastOne, boolean visibleOnly) throws IOException {
         End end = this.end;
         long start = startOffset;
         if (offset < start || offset > end.offset) {
             return null;
         }
-        if (offset == end.offset) {
-            return new Slice(EMPTY, new Position(offset, end.segment, end.position), start, end.offset);
+        long visible = visible(end);
+        End last = visibleOnly ? endAt(visible, end) : end;
+        if (last == null) {
+            return null;
+        }
+        if (offset >= last.offset) {
+            End from = endAt(offset, end);
+            return from == null ? null : new Slice(EMPTY, new Position(offset, from.segment, from.position), start,
+                    visible, end.offset);
         }
         for (Map.Entry<Long, Segment> entry = segments.floorEntry(offset); entry != null;
              entry = segments.higherEntry(entry.getKey())) {
@@ -477,23 +498,47 @@ public final class PartitionLog implements AutoCloseable {
             }
             Position position = new Position(offset, segment.baseOffset(), first.position());
             if (first.size() > maxBytes && !atLeastOne) {
-                return new Slice(EMPTY, position, start, end.offset);
+                return new Slice(EMPTY, position, start, visible, end.offset);
             }
-            int limit = segment.baseOffset() == end.segment ? end.position : segment.size();
+            int limit = segment.baseOffset() == last.segment ? last.position : segment.size();
             int size = Math.min(limit - first.position(), Math.max(maxBytes, first.size()));
-            return new Slice(segment.read(first.position(), size), position, start, end.offset);
+            return new Slice(segment.read(first.position(), size), position, start, visible, end.offset);
         }
         // 확인한 사이에 지워진 파일
         return null;
     }
 
-    /** position 부터 지금 끝까지의 바이트 수 - 그 뒤에 새 파일로 넘어갔으면 -1 */
-    public long bytesAfter(Position position) {
+    /** offset 앞까지만 있다고 볼 때의 끝 - 그 사이에 지워진 자리면 null */
+    private End endAt(long offset, End end) throws IOException {
+        if (offset >= end.offset) {
+            return end;
+        }
+        for (Map.Entry<Long, Segment> entry = segments.floorEntry(offset); entry != null;
+             entry = segments.higherEntry(entry.getKey())) {
+            Segment.Found found = entry.getValue().find(offset);
+            if (found != null) {
+                return new End(offset, entry.getKey(), found.position());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * position 부터 지금 끝까지의 바이트 수
+     *
+     * @param visibleOnly 소비자에게 보이는 데까지만
+     * @return 그 뒤에 새 파일로 넘어갔거나 잘려 나갔으면 -1
+     */
+    public long bytesAfter(Position position, boolean visibleOnly) throws IOException {
         End end = this.end;
-        if (end.offset == position.offset) {
+        End last = visibleOnly ? endAt(visible(end), end) : end;
+        if (last == null || end.offset < position.offset) {
+            return -1;
+        }
+        if (last.offset <= position.offset) {
             return 0;
         }
-        return end.segment == position.segment ? end.position - position.bytes : -1;
+        return last.segment == position.segment ? last.position - position.bytes : -1;
     }
 
     /** 시각이 timestamp 이상인 첫 메시지 - 없으면 null */
@@ -515,15 +560,6 @@ public final class PartitionLog implements AutoCloseable {
             }
         }
         return latest == null ? null : latest.latestMessage();
-    }
-
-    /** 메시지가 저장될 때마다 호출 - 저장한 스레드에서 */
-    public void watch(Runnable watcher) {
-        watchers.add(watcher);
-    }
-
-    public void unwatch(Runnable watcher) {
-        watchers.remove(watcher);
     }
 
     /** 디스크까지 내려 쓰고 닫기 */

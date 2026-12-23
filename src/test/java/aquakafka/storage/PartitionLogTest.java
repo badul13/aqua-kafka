@@ -131,6 +131,14 @@ class PartitionLogTest {
         return offsets;
     }
 
+    private static List<Long> offsets(ByteBuffer records) {
+        List<Long> offsets = new ArrayList<>();
+        for (RecordBatch batch = RecordBatch.next(records); batch != null; batch = RecordBatch.next(records)) {
+            offsets.addAll(between(batch.baseOffset(), batch.lastOffset() + 1));
+        }
+        return offsets;
+    }
+
     private static List<Long> between(long from, long to) {
         return LongStream.range(from, to).boxed().toList();
     }
@@ -694,18 +702,47 @@ class PartitionLogTest {
     }
 
     @Test
-    void 확정된_데까지만_지우고_기다리던_쪽을_깨움() throws IOException {
+    void 확정된_데까지만_지움() throws IOException {
         fillThreePerFile(9);
         config = new LogConfig(config.segmentBytes(), config.rollMillis(), 0, -1, 1000, 200);
         reopen();
-        List<Long> seen = new ArrayList<>();
-        log.watch(() -> seen.add(log.highWatermark()));
         log.highWatermark(2);
         assertEquals(0, log.deleteOld(0));
         assertTrue(log.highWatermark(4));
         assertFalse(log.highWatermark(4));
         assertEquals(1, log.deleteOld(0));
         assertEquals(3, log.startOffset());
-        assertEquals(List.of(4L), seen);
+    }
+
+    @Test
+    void 소비자는_확정된_데까지만_읽음() throws IOException {
+        fillThreePerFile(9);
+        for (long visible = 0; visible <= 9; visible++) {
+            log.highWatermark(visible);
+            for (long offset = 0; offset <= 9; offset++) {
+                PartitionLog.Slice slice = log.read(offset, ALL, true, true);
+                assertEquals(List.of(visible, 9L), List.of(slice.highWatermark(), slice.endOffset()));
+                // 한 번에 파일 하나까지
+                long end = Math.max(offset, Math.min(visible, offset / 3 * 3 + 3));
+                assertEquals(between(offset, end), offsets(slice.records()), offset + "부터, " + visible + "까지");
+                long waiting = log.bytesAfter(slice.position(), true);
+                assertEquals(visible <= offset, waiting == 0);
+                assertEquals(offset < 9, log.bytesAfter(slice.position(), false) != 0);
+            }
+        }
+    }
+
+    @Test
+    void 잘라_낸_자리에_다시_쓴_것은_확정될_때까지_안_보임() throws IOException {
+        fillThreePerFile(6);
+        log.highWatermark(5);
+        log.truncateTo(4);
+        assertEquals(4, log.highWatermark());
+        append(Batches.of(1, "x"));
+        append(Batches.of(1, "y"));
+        assertEquals(4, log.highWatermark());
+        log.highWatermark(100);
+        append(Batches.of(1, "z"));
+        assertEquals(6, log.highWatermark());
     }
 }

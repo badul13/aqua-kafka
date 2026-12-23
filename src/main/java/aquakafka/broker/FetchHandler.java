@@ -1,8 +1,10 @@
 package aquakafka.broker;
 
 import aquakafka.protocol.ErrorCode;
+import aquakafka.protocol.FetchSource;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.replica.Replica;
 import aquakafka.storage.PartitionLog;
 
 import java.io.IOException;
@@ -53,6 +55,15 @@ final class FetchHandler {
         }
     }
 
+    /** 요청 전체에 걸리는 조건 */
+    private record Limits(FetchSource source, int maxBytes, boolean committedOnly) {
+
+        static Limits of(Struct body) {
+            return new Limits(FetchSource.of(body), Math.min(body.int32("MaxBytes"), MAX_BYTES),
+                    body.int8("IsolationLevel") == READ_COMMITTED);
+        }
+    }
+
     private final Topics topics;
 
     FetchHandler(Topics topics) {
@@ -65,20 +76,22 @@ final class FetchHandler {
         if (epoch != INITIAL_EPOCH && epoch != FINAL_EPOCH) {
             return CompletableFuture.completedFuture(new Struct().error(ErrorCode.FETCH_SESSION_ID_NOT_FOUND));
         }
+        Limits limits = Limits.of(body);
         Map<Target, Struct> unknown = new LinkedHashMap<>();
         List<Wanted> wanted = locate(body, unknown);
         reading.accept(wanted.stream().map(Wanted::position).toList());
-        int maxBytes = Math.min(body.int32("MaxBytes"), MAX_BYTES);
-        int minBytes = Math.min(body.int32("MinBytes"), maxBytes);
-        boolean committedOnly = body.int8("IsolationLevel") == READ_COMMITTED;
-        List<Read> reads = read(wanted, maxBytes, committedOnly);
+        int minBytes = Math.min(body.int32("MinBytes"), limits.maxBytes);
+        List<Read> reads = read(wanted, limits);
         long size = reads.stream().mapToLong(Read::size).sum();
         int maxWait = body.int32("MaxWaitMs");
         if (maxWait <= 0 || wanted.isEmpty() || size >= minBytes || reads.stream().anyMatch(Read::failed)) {
             return CompletableFuture.completedFuture(respond(reads, unknown));
         }
-        return waitFor(reads, minBytes, maxWait)
-                .thenApply(ready -> respond(read(wanted, maxBytes, committedOnly), unknown));
+        return waitFor(reads, !limits.source.follower(), minBytes, maxWait).thenApply(ready -> {
+            // 기다리는 사이에 리더가 바뀌었을 수 있음 - 파티션부터 다시 찾기
+            Map<Target, Struct> gone = new LinkedHashMap<>();
+            return respond(read(locate(body, gone), limits), gone);
+        });
     }
 
     /** @param unknown 못 찾은 자리의 오류 응답을 담을 곳 */
@@ -109,38 +122,53 @@ final class FetchHandler {
         return targets;
     }
 
-    /** 파티션들의 새 메시지가 minBytes 만큼 모이거나 maxWait 가 지나면 끝남 */
-    private static CompletableFuture<Void> waitFor(List<Read> reads, int minBytes, int maxWait) {
+    /**
+     * 파티션들의 새 메시지가 minBytes 만큼 모이거나 maxWait 가 지나면 끝남
+     *
+     * @param visibleOnly 소비자에게 보이는 것만 셈
+     */
+    private static CompletableFuture<Void> waitFor(List<Read> reads, boolean visibleOnly, int minBytes,
+                                                   int maxWait) {
         CompletableFuture<Void> ready = new CompletableFuture<>();
         Runnable check = () -> {
-            long available = 0;
-            for (Read read : reads) {
-                long bytes = read.wanted.partition.log().bytesAfter(read.position);
-                if (bytes < 0) {
-                    // 읽던 파일이 다 찼음 - 더 기다려도 이 파일에서는 늘지 않음 (DelayedFetch.tryComplete)
-                    ready.complete(null);
-                    return;
-                }
-                available += Math.min(bytes, read.wanted.request.int32("PartitionMaxBytes"));
-            }
-            if (available >= minBytes) {
+            if (enough(reads, visibleOnly, minBytes)) {
                 ready.complete(null);
             }
         };
-        reads.forEach(read -> read.wanted.partition.log().watch(check));
+        reads.forEach(read -> read.wanted.partition.replica().watch(check));
         // 처음 읽고 나서 등록하기까지 사이에 들어온 메시지
         check.run();
         return ready.completeOnTimeout(null, maxWait, TimeUnit.MILLISECONDS)
-                .whenComplete((done, e) -> reads.forEach(read -> read.wanted.partition.log().unwatch(check)));
+                .whenComplete((done, e) -> reads.forEach(read -> read.wanted.partition.replica().unwatch(check)));
+    }
+
+    /** 더 기다릴 필요가 없는지 (DelayedFetch.tryComplete) */
+    private static boolean enough(List<Read> reads, boolean visibleOnly, int minBytes) {
+        long available = 0;
+        for (Read read : reads) {
+            Replica replica = read.wanted.partition.replica();
+            try {
+                long bytes = replica.log().bytesAfter(read.position, visibleOnly);
+                if (bytes < 0 || !replica.leading()) {
+                    // 읽던 파일이 다 찼거나 잘렸거나 리더가 아님 - 더 기다려도 늘지 않음
+                    return true;
+                }
+                available += Math.min(bytes, read.wanted.request.int32("PartitionMaxBytes"));
+            } catch (IOException e) {
+                // 다시 읽을 때 오류로 응답
+                return true;
+            }
+        }
+        return available >= minBytes;
     }
 
     /** 요청 순서대로 전체 상한까지 - 첫 배치는 상한보다 커도 온전히, 큰 메시지에서 소비가 멈추지 않게 */
-    private static List<Read> read(List<Wanted> wanted, int maxBytes, boolean committedOnly) {
+    private static List<Read> read(List<Wanted> wanted, Limits limits) {
         List<Read> reads = new ArrayList<>();
-        int left = maxBytes;
+        int left = limits.maxBytes;
         boolean nothingYet = true;
         for (Wanted one : wanted) {
-            Read read = read(one, left, nothingYet, committedOnly);
+            Read read = read(one, limits, left, nothingYet);
             reads.add(read);
             nothingYet &= read.size() == 0;
             left = Math.max(0, left - read.size());
@@ -148,22 +176,31 @@ final class FetchHandler {
         return reads;
     }
 
-    private static Read read(Wanted wanted, int left, boolean atLeastOne, boolean committedOnly) {
+    private static Read read(Wanted wanted, Limits limits, int left, boolean atLeastOne) {
         Topic.Partition partition = wanted.partition;
+        FetchSource source = limits.source;
         ErrorCode problem = partition.refusal(wanted.request.int32("CurrentLeaderEpoch"));
+        if (problem == null && source.follower() && !partition.replicas().contains(source.broker())) {
+            problem = ErrorCode.NOT_LEADER_OR_FOLLOWER;
+        }
         if (problem != null) {
             return new Read(wanted, failed(problem), null);
         }
         try {
-            PartitionLog.Slice slice = partition.log().read(wanted.request.int64("FetchOffset"),
-                    Math.min(left, wanted.request.int32("PartitionMaxBytes")), atLeastOne);
+            long offset = wanted.request.int64("FetchOffset");
+            // 소비자는 모든 사본에 있는 데까지, 사본을 채우는 브로커는 끝까지
+            PartitionLog.Slice slice = partition.log().read(offset,
+                    Math.min(left, wanted.request.int32("PartitionMaxBytes")), atLeastOne, !source.follower());
             if (slice == null) {
                 return new Read(wanted, failed(ErrorCode.OFFSET_OUT_OF_RANGE), null);
             }
+            if (source.follower()) {
+                partition.replica().fetched(source.broker(), source.epoch(), offset, slice.endOffset());
+            }
             return new Read(wanted, new Struct().error(ErrorCode.NONE)
-                    .set("HighWatermark", slice.endOffset()).set("LastStableOffset", slice.endOffset())
+                    .set("HighWatermark", slice.highWatermark()).set("LastStableOffset", slice.highWatermark())
                     .set("LogStartOffset", slice.startOffset())
-                    .set("AbortedTransactions", committedOnly ? List.of() : null)
+                    .set("AbortedTransactions", limits.committedOnly ? List.of() : null)
                     .set("Records", slice.records()), slice.position());
         } catch (IOException e) {
             wanted.topic.logFailure(partition, "읽기", e);

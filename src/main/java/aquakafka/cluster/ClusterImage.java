@@ -51,7 +51,7 @@ public final class ClusterImage {
         }
 
         /** 리더를 적은 기록이면 같은 브로커여도 leaderEpoch 가 커짐 (PartitionRegistration.merge) */
-        private Partition changed(Struct change) {
+        Partition changed(Struct change) {
             List<Integer> newIsr = change.int32s("Isr") == null ? isr : List.copyOf(change.int32s("Isr"));
             int leaderChange = change.int32("Leader");
             boolean same = leaderChange == MetadataRecords.SAME_LEADER;

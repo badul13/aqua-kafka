@@ -25,7 +25,9 @@ Kafka 브로커를 Java로 직접 구현해 **클라이언트와 브로커가 �
 - 스레드 구조는 Kafka 와 같은 접속 수락 · 통신 · 요청 처리 분리
 - 브로커 여러 대를 한 클러스터로 - 투표로 컨트롤러를 뽑고(KRaft), 죽으면 남은 과반수가 새로 뽑음
 - 토픽 목록과 브로커 상태는 Kafka 와 같은 형식의 `__cluster_metadata` 로그로 공유
-- 메시지 복제는 아직 - 파티션마다 사본 하나, 맡은 브로커가 꺼지면 돌아올 때까지 사용 불가
+- 파티션 사본을 여러 브로커에 - 나머지가 리더를 따라가며 저장, 모두 받은 뒤에 `acks=all` 응답과 소비
+- 뒤처지거나 꺼진 사본은 빼고 이어가다가, 따라잡으면 다시 합류
+- 리더 교체는 아직 - 파티션의 리더가 꺼지면 돌아올 때까지 그 파티션은 사용 불가
 - 새 그룹 방식(`group.protocol=consumer`)은 아직 - 기본값인 `classic` 만
 - 같은 키의 옛 메시지를 지우는 기능(compaction) 없음 - `__consumer_offsets` 는 계속 커짐
 
@@ -64,7 +66,13 @@ build/install/aqua-kafka/bin/aqua-kafka --node-id 1 --log-dir data/1 --dashboard
   --controller-quorum-voters 1@localhost:9092,2@localhost:9093,3@localhost:9094
 ```
 
-옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--controller-quorum-voters` `--cluster-id` `--broker-heartbeat-interval-ms` `--broker-session-timeout-ms` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
+세 대에 똑같이 저장하는 토픽:
+
+```bash
+kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 3 --replication-factor 3
+```
+
+옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--default-replication-factor` `--min-insync-replicas` `--replica-lag-time-max-ms` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-topic-replication-factor` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--controller-quorum-voters` `--cluster-id` `--broker-heartbeat-interval-ms` `--broker-session-timeout-ms` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
 
 ## 라이선스
 

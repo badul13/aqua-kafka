@@ -119,6 +119,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
                 case BROKER_REGISTRATION -> register(body);
                 case BROKER_HEARTBEAT -> heartbeat(body);
                 case ALLOCATE_PRODUCER_IDS -> allocateProducerIds(body);
+                case ALTER_PARTITION -> alterPartition(body);
                 default -> throw new IllegalArgumentException(api.toString());
             };
         } catch (NotLeaderException e) {
@@ -336,10 +337,20 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
                         .set("ProducerIdLen", PRODUCER_ID_BLOCK));
     }
 
+    private synchronized CompletableFuture<Struct> alterPartition(Struct request) {
+        checkActive();
+        ErrorCode problem = checkEpoch(request);
+        if (problem != null) {
+            return completedFuture(new Struct().error(problem));
+        }
+        PartitionChanges.Plan plan = new PartitionChanges(planned).alterIsr(request);
+        return write(plan.records(), plan.response());
+    }
+
     private synchronized CompletableFuture<Struct> createTopics(Struct request) {
         checkActive();
-        TopicCreation.Plan plan = new TopicCreation(planned, config.defaultPartitions(), folder.ignoresCase())
-                .plan(request);
+        TopicCreation.Plan plan = new TopicCreation(planned, config.defaultPartitions(),
+                config.replication().defaultReplicas(), folder.ignoresCase()).plan(request);
         return write(plan.records(), plan.response());
     }
 

@@ -73,7 +73,8 @@ def resumed(s, _):
 
     back = Member(s, stayed('empty'), 9, t)
     back.joined(back.join('빈 그룹에 참가'))
-    back = Member(s, stayed('expired'), 9, t)
+    # 번호를 먼저 받지 않는 버전 - 요청을 두 번 보내면 그 사이에 만료 검사가 끼어 그룹이 또 지워질 수 있음
+    back = Member(s, stayed('expired'), 3, t)
     back.joined(back.join('지워진 그룹에 참가'))
 
     # 줄어든 최대 멤버 수 - 먼저 온 둘만, 켜면서 시작한 40초가 다 지나야 다음 세대

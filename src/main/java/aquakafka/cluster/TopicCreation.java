@@ -20,7 +20,6 @@ import java.util.TreeMap;
 final class TopicCreation {
 
     private static final int MAX_PARTITIONS_PER_REQUEST = 10_000;
-    private static final int DEFAULT_REPLICAS = 1;
 
     /** @param records 저장할 기록 - 만들 것이 없으면 빈 목록 */
     record Plan(Struct response, List<KeyValue> records) {
@@ -28,12 +27,14 @@ final class TopicCreation {
 
     private final ClusterImage image;
     private final int defaultPartitions;
+    private final int defaultReplicas;
     private final boolean ignoresCase;
 
     /** @param ignoresCase 대소문자만 다른 폴더가 겹치는 파일 시스템 */
-    TopicCreation(ClusterImage image, int defaultPartitions, boolean ignoresCase) {
+    TopicCreation(ClusterImage image, int defaultPartitions, int defaultReplicas, boolean ignoresCase) {
         this.image = image;
         this.defaultPartitions = defaultPartitions;
+        this.defaultReplicas = defaultReplicas;
         this.ignoresCase = ignoresCase;
     }
 
@@ -89,7 +90,7 @@ final class TopicCreation {
         int replicas = request.int16("ReplicationFactor");
         List<Struct> assignments = request.structs("Assignments");
         if (assignments.isEmpty()) {
-            return build(name, place(partitions, replicas), false);
+            return build(name, place(partitions, replicas));
         }
         if (replicas != -1) {
             throw new Rejected(ErrorCode.INVALID_REQUEST,
@@ -99,7 +100,7 @@ final class TopicCreation {
             throw new Rejected(ErrorCode.INVALID_REQUEST,
                     "A manual partition assignment was specified, but numPartitions was not set to -1.");
         }
-        return build(name, assigned(assignments), true);
+        return build(name, assigned(assignments));
     }
 
     private void checkName(String name) {
@@ -156,7 +157,7 @@ final class TopicCreation {
                     "Number of partitions was set to an invalid non-positive value.");
         }
         return Placement.of(image.members(), partitions == -1 ? defaultPartitions : partitions,
-                replicas == -1 ? DEFAULT_REPLICAS : replicas);
+                replicas == -1 ? defaultReplicas : replicas);
     }
 
     /** 수동 배치 - 검사는 요청 순서, 결과는 파티션 번호 순서 */
@@ -206,11 +207,7 @@ final class TopicCreation {
     }
 
     /** 켜진 사본이 처음부터 isr, 그중 첫 번째가 리더 */
-    private ClusterImage.TopicInfo build(String name, List<List<Integer>> placed, boolean manual) {
-        if (placed.getFirst().size() > 1) {
-            throw new Rejected(manual ? ErrorCode.INVALID_REPLICA_ASSIGNMENT : ErrorCode.INVALID_REPLICATION_FACTOR,
-                    "Replication is not supported yet.");
-        }
+    private ClusterImage.TopicInfo build(String name, List<List<Integer>> placed) {
         List<ClusterImage.Partition> partitions = new ArrayList<>();
         for (List<Integer> replicas : placed) {
             int index = partitions.size();

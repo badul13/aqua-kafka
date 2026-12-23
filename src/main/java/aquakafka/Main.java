@@ -18,8 +18,12 @@ public final class Main {
               --advertised-host <주소>   클라이언트에게 알리는 접속 주소 (기본 --bind 와 같음)
               --topic <이름>[:파티션 수]  기동하면서 만들 토픽, 여러 번 가능
               --num-partitions <수>      개수를 정하지 않은 토픽의 파티션 수 (기본 1)
+              --default-replication-factor <수>  개수를 정하지 않은 토픽의 사본 수 (기본 1)
+              --min-insync-replicas <수>  acks=all 인 쓰기를 받을 때 있어야 하는 최소 사본 수 (기본 1)
+              --replica-lag-time-max-ms <시간>  이만큼 뒤처진 사본은 기다리지 않음 (기본 30000)
               --auto-create-topics-enable true|false  없는 토픽을 물으면 자동 생성 (기본 true)
               --offsets-topic-num-partitions <수>  그룹을 저장하는 __consumer_offsets 의 파티션 수 (기본 50)
+              --offsets-topic-replication-factor <수>  __consumer_offsets 의 사본 수 (기본 브로커 수만큼, 많아도 3)
               --offsets-retention-minutes <분>  빈 그룹의 오프셋을 남길 시간 (기본 10080)
               --offsets-retention-check-interval-ms <시간>  지울 오프셋을 찾는 간격 (기본 600000)
               --group-initial-rebalance-delay-ms <시간>  그룹의 첫 멤버가 다른 멤버를 기다리는 시간 (기본 3000)

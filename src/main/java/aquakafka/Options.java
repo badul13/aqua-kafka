@@ -2,6 +2,7 @@ package aquakafka;
 
 import aquakafka.broker.Node;
 import aquakafka.cluster.ClusterConfig;
+import aquakafka.cluster.ReplicationConfig;
 import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Uuids;
@@ -34,6 +35,8 @@ final class Options {
     private static final int MIN_SEGMENT_BYTES = 1024 * 1024;
 
     private static final int DEFAULT_PORT = 9092;
+    /** offsets.topic.replication.factor 의 Kafka 기본값 */
+    private static final int MAX_OFFSETS_REPLICAS = 3;
 
     /** 안 정하면 voters 에 적힌 자기 포트 */
     int port = -1;
@@ -50,6 +53,11 @@ final class Options {
     int heartbeatInterval = ClusterConfig.HEARTBEAT_INTERVAL;
     Path logDir = Path.of("data");
     int numPartitions = 1;
+    int defaultReplicas = ReplicationConfig.DEFAULT.defaultReplicas();
+    /** 안 정하면 브로커 수만큼, 많아도 셋 */
+    int offsetsReplicas = -1;
+    int minIsr = ReplicationConfig.DEFAULT.minIsr();
+    int lagTimeMax = ReplicationConfig.DEFAULT.lagTimeMax();
     boolean autoCreateTopics = true;
     int segmentBytes = LogConfig.DEFAULT.segmentBytes();
     long rollMillis = LogConfig.DEFAULT.rollMillis();
@@ -91,6 +99,14 @@ final class Options {
                         options.heartbeatInterval = number(name, value(name, words), 1, Integer.MAX_VALUE);
                 case "--log-dir" -> options.logDir = path(name, value(name, words));
                 case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
+                case "--default-replication-factor" ->
+                        options.defaultReplicas = number(name, value(name, words), 1, Short.MAX_VALUE);
+                case "--offsets-topic-replication-factor" ->
+                        options.offsetsReplicas = number(name, value(name, words), 1, Short.MAX_VALUE);
+                case "--min-insync-replicas" ->
+                        options.minIsr = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--replica-lag-time-max-ms" -> options.lagTimeMax =
+                        number(name, value(name, words), ReplicationConfig.FETCH_WAIT, Integer.MAX_VALUE);
                 case "--auto-create-topics-enable" -> options.autoCreateTopics = bool(name, value(name, words));
                 case "--log-segment-bytes" ->
                         options.segmentBytes = number(name, value(name, words), MIN_SEGMENT_BYTES, Integer.MAX_VALUE);
@@ -137,6 +153,9 @@ final class Options {
     }
 
     private void fillFromVoters() {
+        if (offsetsReplicas < 0) {
+            offsetsReplicas = Math.clamp(voters.size(), 1, MAX_OFFSETS_REPLICAS);
+        }
         if (!voters.isEmpty()) {
             Voter self = voters.stream().filter(voter -> voter.id() == nodeId).findFirst().orElseThrow(() ->
                     new Invalid("--controller-quorum-voters 에 --node-id " + nodeId + " 없음"));
@@ -164,7 +183,8 @@ final class Options {
     Node.Config nodeConfig(int port) {
         ClusterConfig cluster = new ClusterConfig(nodeId, voters.isEmpty()
                 ? List.of(new Voter(nodeId, advertisedHost, port)) : voters, QuorumTiming.DEFAULT, sessionTimeout,
-                heartbeatInterval, numPartitions);
+                heartbeatInterval, numPartitions, new ReplicationConfig(defaultReplicas, offsetsReplicas, minIsr,
+                lagTimeMax, ReplicationConfig.FETCH_WAIT, ReplicationConfig.FETCH_BACKOFF));
         LogConfig log = new LogConfig(segmentBytes, rollMillis, retentionBytes, retentionMillis, retentionCheckMillis,
                 LogConfig.DEFAULT.indexIntervalBytes());
         return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig());

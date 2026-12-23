@@ -1,6 +1,7 @@
 package aquakafka;
 
 import aquakafka.broker.Node;
+import aquakafka.cluster.ReplicationConfig;
 import aquakafka.group.GroupConfig;
 import aquakafka.raft.Voter;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,24 @@ class OptionsTest {
     }
 
     @Test
+    void 사본_설정() {
+        assertEquals(ReplicationConfig.DEFAULT, replication());
+        assertEquals(new ReplicationConfig(2, 1, 2, 5000, ReplicationConfig.FETCH_WAIT,
+                        ReplicationConfig.FETCH_BACKOFF),
+                replication("--default-replication-factor", "2", "--min-insync-replicas", "2",
+                        "--replica-lag-time-max-ms", "5000"));
+        // __consumer_offsets 는 브로커 수만큼, 많아도 셋
+        assertEquals(2, replication("--controller-quorum-voters", "1@a:1,2@b:2").offsetsReplicas());
+        assertEquals(3, replication("--controller-quorum-voters", "1@a:1,2@b:2,3@c:3,4@d:4").offsetsReplicas());
+        assertEquals(1, replication("--controller-quorum-voters", "1@a:1,2@b:2",
+                "--offsets-topic-replication-factor", "1").offsetsReplicas());
+    }
+
+    private static ReplicationConfig replication(String... args) {
+        return Options.parse(args).nodeConfig(9092).cluster().replication();
+    }
+
+    @Test
     void 토픽_옵션_여러_개(@TempDir Path data) throws IOException {
         Options options = Options.parse("--topic", "orders:3", "--num-partitions", "2", "--topic", "logs",
                 "--log-dir", data.toString());
@@ -53,7 +72,8 @@ class OptionsTest {
     void 잘못된_값은_거절() {
         for (String[] args : new String[][] {
                 {"--nope"}, {"--port"}, {"--port", "70000"}, {"--port", "x"}, {"--topic", "a:0"},
-                {"--topic", "a", "--topic", "a:2"}, {"--topic", "a b"}, {"--topic", "__cluster_metadata"}, {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
+                {"--topic", "a", "--topic", "a:2"}, {"--topic", "a b"}, {"--topic", "__cluster_metadata"},
+                {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
                 {"--log-segment-bytes", "1048575"}, {"--log-retention-ms", "0"}, {"--log-retention-bytes", "-2"},
                 {"--offsets-topic-num-partitions", "0"}, {"--offsets-retention-minutes", "0"},
                 {"--group-initial-rebalance-delay-ms", "-1"}, {"--group-max-size", "0"},
@@ -62,7 +82,10 @@ class OptionsTest {
                 {"--controller-quorum-voters", "1@a"}, {"--controller-quorum-voters", "1@a:1,1@b:2"},
                 // 자신(1)이 없음
                 {"--controller-quorum-voters", "2@a:1,3@b:2"},
-                {"--broker-session-timeout-ms", "2000"}}) {
+                {"--broker-session-timeout-ms", "2000"},
+                {"--default-replication-factor", "0"}, {"--min-insync-replicas", "0"},
+                // 리더가 응답을 미루는 시간보다 짧음
+                {"--replica-lag-time-max-ms", "499"}}) {
             assertThrows(Options.Invalid.class, () -> Options.parse(args), String.join(" ", args));
         }
     }

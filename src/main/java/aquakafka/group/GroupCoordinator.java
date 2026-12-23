@@ -4,7 +4,7 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
-import aquakafka.storage.PartitionLog;
+import aquakafka.replica.Replica;
 import aquakafka.util.BackgroundTimer;
 
 import java.io.IOException;
@@ -48,23 +48,23 @@ public final class GroupCoordinator implements AutoCloseable {
     /**
      * 맡을 파티션이 정해졌을 때 - 새로 맡은 것은 저장된 그룹까지 불러온 뒤 요청을 받음
      *
-     * @param logs __consumer_offsets 의 파티션마다 하나 - 맡지 않은 파티션은 null
+     * @param replicas __consumer_offsets 의 파티션마다 하나 - 맡지 않은 파티션은 null
      */
-    public void open(List<PartitionLog> logs) {
+    public void open(List<Replica> replicas) {
         GroupShard[] before = shards;
-        GroupShard[] opened = Arrays.copyOf(before, logs.size());
+        GroupShard[] opened = Arrays.copyOf(before, replicas.size());
         for (int i = 0; i < opened.length; i++) {
-            if (logs.get(i) == null || opened[i] != null) {
+            if (replicas.get(i) == null || opened[i] != null) {
                 continue;
             }
-            GroupShard shard = new GroupShard(logs.get(i), config, scheduler);
+            GroupShard shard = new GroupShard(replicas.get(i), config, scheduler);
             try {
                 synchronized (shard) {
                     shard.load();
                 }
                 opened[i] = shard;
             } catch (IOException | RuntimeException e) {
-                System.err.printf("[aqua-kafka] %s 읽기 실패 - 여기 저장된 그룹은 사용 불가: %s%n", logs.get(i), e);
+                System.err.printf("[aqua-kafka] %s 읽기 실패 - 여기 저장된 그룹은 사용 불가: %s%n", replicas.get(i), e);
             }
         }
         shards = opened;
@@ -90,6 +90,13 @@ public final class GroupCoordinator implements AutoCloseable {
         synchronized (shard) {
             return work.apply(shard);
         }
+    }
+
+    /** 저장하는 일 - 모든 사본에 저장된 뒤에 응답 */
+    private <T> CompletableFuture<T> write(String groupId, Function<GroupShard, T> work,
+                                           Function<ErrorCode, T> failed) {
+        return on(groupId, shard -> shard.afterCommit(work.apply(shard), failed),
+                () -> completedFuture(failed.apply(ErrorCode.NOT_COORDINATOR)));
     }
 
     /** 음수 해시의 절댓값, 뒤집을 수 없는 최솟값은 0 (Utils.abs) */
@@ -143,45 +150,54 @@ public final class GroupCoordinator implements AutoCloseable {
     }
 
     /** @param request Members 목록이 있는 모양 */
-    public Struct leave(Struct request) {
+    public CompletableFuture<Struct> leave(Struct request) {
         if (request.string("GroupId").isEmpty()) {
-            return failed(ErrorCode.INVALID_GROUP_ID);
+            return completedFuture(failed(ErrorCode.INVALID_GROUP_ID));
         }
-        return on(request.string("GroupId"),
+        return write(request.string("GroupId"),
                 shard -> failed(ErrorCode.NONE).set("Members", shard.membership.leave(request)),
-                () -> failed(ErrorCode.NOT_COORDINATOR));
+                GroupCoordinator::failed);
     }
 
     /**
      * @param request 있는 토픽과 파티션만
      * @return 요청과 같은 모양의 토픽 목록
      */
-    public List<Struct> commit(int version, Struct request) {
-        return on(request.string("GroupId"), shard -> shard.offsets.commit(version, request),
-                () -> Offsets.answer(request, ErrorCode.NOT_COORDINATOR));
+    public CompletableFuture<List<Struct>> commit(int version, Struct request) {
+        return write(request.string("GroupId"), shard -> shard.offsets.commit(version, request),
+                error -> Offsets.answer(request, error));
     }
 
     /**
+     * 앞서 커밋한 것이 모든 사본에 저장된 뒤에 응답 - 나중에 사라질 수 있는 자리를 알려 주지 않게
+     *
      * @param topics null 이면 커밋한 것 전부
      * @return 그룹 전체가 거절되면 ErrorCode 만
      */
-    public Struct fetch(String groupId, List<Struct> topics) {
-        return on(groupId, shard -> failed(ErrorCode.NONE).set("Topics", shard.offsets.fetch(groupId, topics)),
-                () -> failed(ErrorCode.NOT_COORDINATOR));
+    public CompletableFuture<Struct> fetch(String groupId, List<Struct> topics) {
+        return write(groupId, shard -> failed(ErrorCode.NONE).set("Topics", shard.offsets.fetch(groupId, topics)),
+                GroupCoordinator::failed);
     }
 
     /** @param topics 있는 토픽과 파티션만 */
-    public Struct deleteOffsets(String groupId, List<Struct> topics) {
+    public CompletableFuture<Struct> deleteOffsets(String groupId, List<Struct> topics) {
         if (groupId.isEmpty()) {
-            return failed(ErrorCode.INVALID_GROUP_ID);
+            return completedFuture(failed(ErrorCode.INVALID_GROUP_ID));
         }
-        return on(groupId, shard -> shard.offsets.delete(groupId, topics), () -> failed(ErrorCode.NOT_COORDINATOR));
+        return write(groupId, shard -> shard.offsets.delete(groupId, topics), GroupCoordinator::failed);
     }
 
     /** @return 그룹마다 하나 - 같은 이름은 한 번만 */
-    public List<Struct> deleteGroups(List<String> groupIds) {
-        return new LinkedHashSet<>(groupIds).stream().map(id -> failed(on(id,
-                shard -> shard.offsets.deleteGroup(id), () -> ErrorCode.NOT_COORDINATOR)).set("GroupId", id)).toList();
+    public CompletableFuture<List<Struct>> deleteGroups(List<String> groupIds) {
+        return all(new LinkedHashSet<>(groupIds).stream()
+                .map(id -> write(id, shard -> shard.offsets.deleteGroup(id), Function.identity())
+                        .thenApply(error -> failed(error).set("GroupId", id))).toList());
+    }
+
+    /** 순서대로 모아 하나로 */
+    public static <T> CompletableFuture<List<T>> all(List<CompletableFuture<T>> futures) {
+        return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+                .thenApply(done -> futures.stream().map(CompletableFuture::join).toList());
     }
 
     public List<Struct> describe(int version, List<String> groupIds) {

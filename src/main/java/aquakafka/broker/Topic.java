@@ -2,6 +2,7 @@ package aquakafka.broker;
 
 import aquakafka.cluster.ClusterImage;
 import aquakafka.protocol.ErrorCode;
+import aquakafka.replica.Replica;
 import aquakafka.storage.PartitionLog;
 
 import java.io.IOException;
@@ -14,9 +15,14 @@ public record Topic(String name, UUID id, long createdAt, List<Partition> partit
     /**
      * @param assigned 컨트롤러가 정한 배치
      * @param leading  이 브로커가 리더
-     * @param log      이 브로커에 사본이 없거나 열지 못했으면 null
+     * @param replica  이 브로커에 사본이 없거나 열지 못했으면 null
      */
-    public record Partition(ClusterImage.Partition assigned, boolean leading, PartitionLog log) {
+    public record Partition(ClusterImage.Partition assigned, boolean leading, Replica replica) {
+
+        /** 사본이 없으면 null */
+        public PartitionLog log() {
+            return replica == null ? null : replica.log();
+        }
 
         public int index() {
             return assigned.index();
@@ -49,7 +55,7 @@ public record Topic(String name, UUID id, long createdAt, List<Partition> partit
             if (!leading) {
                 return ErrorCode.NOT_LEADER_OR_FOLLOWER;
             }
-            if (log == null) {
+            if (replica == null) {
                 return ErrorCode.KAFKA_STORAGE_ERROR;
             }
             if (known == -1 || known == leaderEpoch()) {

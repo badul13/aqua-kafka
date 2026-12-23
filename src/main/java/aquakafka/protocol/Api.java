@@ -521,6 +521,35 @@ public enum Api {
                     quorumResult(),
                     nodeEndpoints("1+"))),
 
+    ALTER_PARTITION(56, "AlterPartition", 2, 3,
+            Schema.of("AlterPartitionRequest", "0+",
+                    field("BrokerId", INT32, "0+"),
+                    field("BrokerEpoch", INT64, "0+").fallback(-1L),
+                    array("Topics", "0+",
+                            field("TopicId", UUID, "2+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("LeaderEpoch", INT32, "0+"),
+                                    arrayOf("NewIsr", INT32, "0-2"),
+                                    array("NewIsrWithEpochs", "3+",
+                                            field("BrokerId", INT32, "3+"),
+                                            field("BrokerEpoch", INT64, "3+").fallback(-1L)),
+                                    field("LeaderRecoveryState", INT8, "1+"),
+                                    field("PartitionEpoch", INT32, "0+")))),
+            Schema.of("AlterPartitionResponse", "0+",
+                    field("ThrottleTimeMs", INT32, "0+"),
+                    field("ErrorCode", INT16, "0+"),
+                    array("Topics", "0+",
+                            field("TopicId", UUID, "2+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("ErrorCode", INT16, "0+"),
+                                    field("LeaderId", INT32, "0+"),
+                                    field("LeaderEpoch", INT32, "0+"),
+                                    arrayOf("Isr", INT32, "0+"),
+                                    field("LeaderRecoveryState", INT8, "1+"),
+                                    field("PartitionEpoch", INT32, "0+"))))),
+
     ENVELOPE(58, "Envelope", 0, 0,
             Schema.of("EnvelopeRequest", "0+",
                     field("RequestData", BYTES, "0+"),
@@ -579,8 +608,8 @@ public enum Api {
                     field("ProducerIdLen", INT32, "0+")));
 
     /** 브로커끼리만 쓰는 요청 - 클라이언트에게는 알리지 않음 */
-    private static final Set<Api> INTERNAL = Set.of(VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ENVELOPE,
-            BROKER_REGISTRATION, BROKER_HEARTBEAT, ALLOCATE_PRODUCER_IDS);
+    private static final Set<Api> INTERNAL = Set.of(VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ALTER_PARTITION,
+            ENVELOPE, BROKER_REGISTRATION, BROKER_HEARTBEAT, ALLOCATE_PRODUCER_IDS);
 
     static final Schema REQUEST_HEADER = Schema.of("RequestHeader", "2+",
             field("RequestApiKey", INT16, "0+"),

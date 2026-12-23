@@ -31,9 +31,11 @@ import java.util.regex.Pattern;
 public final class Broker implements AutoCloseable {
 
     /**
-     * @param host 클라이언트에게 알려 주는 주소 - 첫 접속 뒤에는 이 주소로 다시 접속
+     * @param host            클라이언트에게 알려 주는 주소 - 첫 접속 뒤에는 이 주소로 다시 접속
+     * @param offsetsReplicas __consumer_offsets 의 사본 수
      */
-    public record Config(int nodeId, String clusterId, String host, int port, boolean autoCreateTopics) {
+    public record Config(int nodeId, String clusterId, String host, int port, boolean autoCreateTopics,
+                         int offsetsReplicas) {
     }
 
     private static final Pattern SOFTWARE = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
@@ -84,7 +86,7 @@ public final class Broker implements AutoCloseable {
         topics.update(image, topic -> {
             if (topic.name().equals(TopicNames.CONSUMER_OFFSETS)) {
                 groups.open(topic.partitions().stream()
-                        .map(partition -> partition.leading() ? partition.log() : null).toList());
+                        .map(partition -> partition.leading() ? partition.replica() : null).toList());
             }
         });
     }
@@ -127,7 +129,7 @@ public final class Broker implements AutoCloseable {
                                              Consumer<List<ReadPosition>> reading) {
         int version = header.version();
         return switch (header.api()) {
-            case PRODUCE -> completedFuture(produce.handle(header, body));
+            case PRODUCE -> produce.handle(header, body);
             case FETCH -> fetch.handle(body, reading);
             case LIST_OFFSETS -> completedFuture(listOffsets.handle(version, body));
             case METADATA -> completedFuture(metadata(version, body));
@@ -138,30 +140,30 @@ public final class Broker implements AutoCloseable {
             case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);
             case SYNC_GROUP -> groups.sync(version, body);
             case HEARTBEAT -> completedFuture(groups.heartbeat(body));
-            case LEAVE_GROUP -> completedFuture(leaveGroup(version, body));
-            case OFFSET_COMMIT -> completedFuture(groupHandler.commit(version, body));
-            case OFFSET_FETCH -> completedFuture(groupHandler.fetch(version, body));
-            case OFFSET_DELETE -> completedFuture(groupHandler.delete(body));
+            case LEAVE_GROUP -> leaveGroup(version, body);
+            case OFFSET_COMMIT -> groupHandler.commit(version, body);
+            case OFFSET_FETCH -> groupHandler.fetch(version, body);
+            case OFFSET_DELETE -> groupHandler.delete(body);
             case DESCRIBE_GROUPS -> completedFuture(describeGroups(version, body));
             case LIST_GROUPS -> completedFuture(new Struct().error(ErrorCode.NONE)
                     .set("Groups", groups.list(body.strings("StatesFilter"), body.strings("TypesFilter"))));
-            case DELETE_GROUPS -> completedFuture(new Struct()
-                    .set("Results", groups.deleteGroups(body.strings("GroupsNames"))));
+            case DELETE_GROUPS -> groups.deleteGroups(body.strings("GroupsNames"))
+                    .thenApply(results -> new Struct().set("Results", results));
             // 컨트롤러가 처리
-            case VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ENVELOPE, BROKER_REGISTRATION, BROKER_HEARTBEAT,
-                 ALLOCATE_PRODUCER_IDS -> throw new IllegalArgumentException(header.api().toString());
+            case VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ALTER_PARTITION, ENVELOPE, BROKER_REGISTRATION,
+                 BROKER_HEARTBEAT, ALLOCATE_PRODUCER_IDS -> throw new IllegalArgumentException(header.api().toString());
         };
     }
 
     /** 옛 버전은 멤버 하나 - 그 멤버의 결과가 응답 전체의 결과 */
-    private Struct leaveGroup(int version, Struct body) {
+    private CompletableFuture<Struct> leaveGroup(int version, Struct body) {
         if (version >= LEAVE_MANY_VERSION) {
             return groups.leave(body);
         }
-        Struct response = groups.leave(new Struct().set("GroupId", body.string("GroupId"))
+        return groups.leave(new Struct().set("GroupId", body.string("GroupId"))
                 .set("Members", List.of(new Struct().set("MemberId", body.string("MemberId"))
-                        .set("GroupInstanceId", null))));
-        return new Struct().set("ErrorCode", (short) response.firstError());
+                        .set("GroupInstanceId", null))))
+                .thenApply(response -> new Struct().set("ErrorCode", (short) response.firstError()));
     }
 
     private Struct describeGroups(int version, Struct body) {
@@ -206,16 +208,17 @@ public final class Broker implements AutoCloseable {
     /**
      * 요청받지 않은 토픽 만들기 - 결과를 기다리지 않고, 거절돼도 그대로 (AutoTopicCreationManager)
      *
-     * @param name 만들 토픽 - __consumer_offsets 면 파티션 수는 그룹 설정대로
+     * @param name 만들 토픽 - __consumer_offsets 면 파티션과 사본 수는 따로 정한 대로
      */
     private void create(String name) {
         if (!creating.add(name)) {
             return;
         }
-        int partitions = name.equals(TopicNames.CONSUMER_OFFSETS) ? groups.config().offsetsPartitions() : -1;
+        boolean offsets = name.equals(TopicNames.CONSUMER_OFFSETS);
         createTopics(new RequestHeader(Api.CREATE_TOPICS, Api.CREATE_TOPICS.maxVersion(), 0, ""),
                 new Struct().set("ValidateOnly", false).set("Topics", List.of(new Struct().set("Name", name)
-                        .set("NumPartitions", partitions).set("ReplicationFactor", (short) -1))), "/127.0.0.1")
+                        .set("NumPartitions", offsets ? groups.config().offsetsPartitions() : -1)
+                        .set("ReplicationFactor", (short) (offsets ? config.offsetsReplicas() : -1)))), "/127.0.0.1")
                 .whenComplete((result, e) -> creating.remove(name));
     }
 

@@ -10,6 +10,7 @@ import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.raft.Quorum;
+import aquakafka.replica.Replicas;
 import aquakafka.storage.DataFolder;
 import aquakafka.storage.LogConfig;
 import aquakafka.storage.LogManager;
@@ -40,6 +41,8 @@ public final class Node implements AutoCloseable {
     private final Controller controller;
     private final ControllerClient heartbeats;
     private final ControllerClient requests;
+    private final ControllerClient isrChanges;
+    private final Replicas replicas;
     private final Topics topics;
     private final Broker broker;
     private final Lifecycle lifecycle;
@@ -59,10 +62,12 @@ public final class Node implements AutoCloseable {
         }
         heartbeats = new ControllerClient(cluster, controller, "heartbeat");
         requests = new ControllerClient(cluster, controller, "forwarding");
-        topics = new Topics(cluster.nodeId(), config.log, logs);
+        isrChanges = new ControllerClient(cluster, controller, "isr");
         Broker.Config own = new Broker.Config(cluster.nodeId(), folder.clusterId(), config.host, config.port,
-                config.autoCreateTopics);
+                config.autoCreateTopics, cluster.replication().offsetsReplicas());
         lifecycle = new Lifecycle(cluster, own, folder.directoryId(), heartbeats);
+        replicas = new Replicas(cluster, lifecycle::epoch, isrChanges);
+        topics = new Topics(cluster.nodeId(), config.log, logs, replicas);
         broker = new Broker(own, topics, controller, requests, lifecycle, config.groups);
     }
 
@@ -126,6 +131,8 @@ public final class Node implements AutoCloseable {
         controller.close();
         heartbeats.close();
         requests.close();
+        replicas.close();
+        isrChanges.close();
         broker.close();
         try {
             metadata.close();

@@ -230,7 +230,8 @@ class SocketServerTest {
     @Test
     void 새_메시지를_기다리는_동안에도_읽는_위치가_보임() throws Exception {
         node.createTopic("t", 1);
-        node.topics().all().getFirst().partitions().getFirst().log().append(RecordBatch.next(Batches.of(1, "a", "b", "c")), 0);
+        node.topics().all().getFirst().partitions().getFirst().replica()
+                .append(RecordBatch.next(Batches.of(1, "a", "b", "c")), false);
         // Fetch v4 - 60초, 최소 1바이트, t 의 파티션 0 을 오프셋 3부터, 없는 파티션 7
         byte[] wait = HexFormat.of().parseHex("ffffffff" + "0000ea60" + "00000001" + "00100000" + "00"
                 + "00000001" + "000174" + "00000002" + "00000000" + "0000000000000003" + "00100000"

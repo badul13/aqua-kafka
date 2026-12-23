@@ -14,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /** 메시지 쓰기 - 파티션마다 따로 성공하거나 실패 (KafkaApis.handleProduceRequest) */
 final class ProduceHandler {
@@ -25,7 +26,9 @@ final class ProduceHandler {
     private static final int TOPIC_ID_VERSION = 13;
     /** 거절이어도 로그의 시작 오프셋을 알려 주지 않는 사유 (ReplicaManager.appendToLocalLog) */
     private static final Set<ErrorCode> WITHOUT_START_OFFSET = Set.of(ErrorCode.CORRUPT_MESSAGE,
-            ErrorCode.MESSAGE_TOO_LARGE, ErrorCode.RECORD_LIST_TOO_LARGE);
+            ErrorCode.MESSAGE_TOO_LARGE, ErrorCode.RECORD_LIST_TOO_LARGE, ErrorCode.NOT_LEADER_OR_FOLLOWER);
+    /** 모든 사본에 저장된 뒤에 응답 */
+    private static final int ALL = -1;
 
     /** @param message 응답에 실을 문구 - 없으면 null */
     private record Refusal(ErrorCode error, String message) {
@@ -37,22 +40,26 @@ final class ProduceHandler {
         this.topics = topics;
     }
 
-    Struct handle(RequestHeader header, Struct body) {
+    /** @return acks=all 이면 모든 사본에 저장될 때까지 나중에 끝날 수 있음 */
+    CompletableFuture<Struct> handle(RequestHeader header, Struct body) {
         Refusal refusal = refuse(body);
-        boolean validAcks = VALID_ACKS.contains(body.int16("Acks"));
+        int acks = body.int16("Acks");
+        ReplicationWait wait = new ReplicationWait();
         List<Struct> responses = new ArrayList<>();
         for (Struct request : body.structs("TopicData")) {
             Topic topic = topics.find(request.uuid("TopicId"), request.string("Name"));
             List<Struct> results = new ArrayList<>();
             for (Struct partition : request.structs("PartitionData")) {
                 Struct result = refusal != null ? failed(refusal.error).set("ErrorMessage", refusal.message)
-                        : append(header, topic, partition, validAcks);
+                        : append(header, topic, partition, acks, wait);
                 results.add(result.set("Index", partition.int32("Index")));
             }
             responses.add(new Struct().set("Name", request.string("Name")).set("TopicId", request.uuid("TopicId"))
                     .set("PartitionResponses", results));
         }
-        return new Struct().set("Responses", responses);
+        Struct response = new Struct().set("Responses", responses);
+        return wait.isEmpty() ? CompletableFuture.completedFuture(response)
+                : wait.start(body.int32("TimeoutMs")).thenApply(done -> response);
     }
 
     /** 한 파티션만 잘못돼도 요청 전체가 실패하는 사유 - 없으면 null */
@@ -76,7 +83,7 @@ final class ProduceHandler {
         return null;
     }
 
-    private Struct append(RequestHeader header, Topic topic, Struct request, boolean validAcks) {
+    private Struct append(RequestHeader header, Topic topic, Struct request, int acks, ReplicationWait wait) {
         if (topic == null && header.version() >= TOPIC_ID_VERSION) {
             return failed(ErrorCode.UNKNOWN_TOPIC_ID);
         }
@@ -90,7 +97,7 @@ final class ProduceHandler {
         } catch (BatchRejected e) {
             return failed(e.error());
         }
-        if (!validAcks) {
+        if (!VALID_ACKS.contains(acks)) {
             return failed(ErrorCode.INVALID_REQUIRED_ACKS);
         }
         if (TopicNames.internal(topic.name()) && !header.clientId().equals(ADMIN_CLIENT)) {
@@ -101,10 +108,14 @@ final class ProduceHandler {
             return failed(refusal);
         }
         try {
-            PartitionLog.Appended appended = partition.log().append(batch, partition.leaderEpoch());
-            return new Struct().error(ErrorCode.NONE).set("BaseOffset", appended.baseOffset())
+            PartitionLog.Appended appended = partition.replica().append(batch, acks == ALL);
+            Struct result = new Struct().error(ErrorCode.NONE).set("BaseOffset", appended.baseOffset())
                     .set("LogAppendTimeMs", appended.logAppendTime())
                     .set("LogStartOffset", partition.log().startOffset());
+            if (acks == ALL) {
+                wait.add(partition.replica(), appended.nextOffset(), result);
+            }
+            return result;
         } catch (BatchRejected e) {
             return rejected(e, partition.log().startOffset());
         } catch (IOException e) {

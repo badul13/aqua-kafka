@@ -14,7 +14,7 @@ public final class BatchRejected extends RuntimeException {
     private final ErrorCode error;
     private final List<RecordError> recordErrors;
 
-    BatchRejected(ErrorCode error, String message) {
+    public BatchRejected(ErrorCode error, String message) {
         this(error, message, List.of());
     }
 
