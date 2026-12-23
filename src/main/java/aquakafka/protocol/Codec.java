@@ -181,6 +181,7 @@ public final class Codec {
             case BOOL -> in.get() != 0;
             case INT8 -> in.get();
             case INT16 -> in.getShort();
+            case UINT16 -> Short.toUnsignedInt(in.getShort());
             case INT32 -> in.getInt();
             case INT64 -> in.getLong();
             case UUID -> new UUID(in.getLong(), in.getLong());
@@ -284,6 +285,7 @@ public final class Codec {
             case BOOL -> out.int8((Boolean) value ? 1 : 0);
             case INT8 -> out.int8((Byte) value);
             case INT16 -> out.int16((Short) value);
+            case UINT16 -> out.int16((Integer) value);
             case INT32 -> out.int32((Integer) value);
             case INT64 -> out.int64((Long) value);
             case UUID -> {

@@ -150,7 +150,7 @@ final class FetchHandler {
 
     private static Read read(Wanted wanted, int left, boolean atLeastOne, boolean committedOnly) {
         Topic.Partition partition = wanted.partition;
-        ErrorCode problem = partition.checkEpoch(wanted.request.int32("CurrentLeaderEpoch"));
+        ErrorCode problem = partition.refusal(wanted.request.int32("CurrentLeaderEpoch"));
         if (problem != null) {
             return new Read(wanted, failed(problem), null);
         }

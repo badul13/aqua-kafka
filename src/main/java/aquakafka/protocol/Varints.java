@@ -8,7 +8,7 @@ public final class Varints {
     private Varints() {
     }
 
-    static int readUnsigned(ByteBuffer in) {
+    public static int readUnsigned(ByteBuffer in) {
         return (int) read(in, 5);
     }
 

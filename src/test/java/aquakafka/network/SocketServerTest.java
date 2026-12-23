@@ -1,15 +1,15 @@
 package aquakafka.network;
 
 import aquakafka.broker.Broker;
+import aquakafka.broker.Node;
+import aquakafka.broker.Nodes;
 import aquakafka.broker.ReadPosition;
-import aquakafka.broker.Topics;
 import aquakafka.group.GroupConfig;
 import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Event;
 import aquakafka.observe.Recorder;
 import aquakafka.storage.Batches;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
 import aquakafka.storage.RecordBatch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,24 +44,25 @@ class SocketServerTest {
     private final Recorder recorder = new Recorder();
     @TempDir
     private Path data;
-    private Topics topics;
+    private Node node;
     private SocketServer server;
     private Broker broker;
 
     @BeforeEach
     void start() throws IOException {
-        MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
         server = new SocketServer("127.0.0.1", 0, recorder);
-        broker = new Broker(new Broker.Config(1, "cluster", "127.0.0.1", server.port(), true), topics, metadata,
+        node = Nodes.create(data, server.port(), 1, true, LogConfig.DEFAULT,
                 new GroupConfig(1, 0, 6_000, 60_000, 10, 60_000, 60_000));
+        broker = node.broker();
         server.start(broker);
+        node.start();
     }
 
     @AfterEach
     void stop() {
+        node.leave();
         server.close();
-        topics.close();
+        node.close();
     }
 
     private Socket connect() throws IOException {
@@ -118,7 +119,7 @@ class SocketServerTest {
     }
 
     @Test
-    void 번호_없이_참가한_접속도_그룹의_멤버로_표시() throws IOException {
+    void 번호_없이_참가한_접속도_그룹의_멤버로_표시() throws Exception {
         ByteArrayOutputStream name = new ByteArrayOutputStream();
         new DataOutputStream(name).writeUTF("group");
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -136,6 +137,9 @@ class SocketServerTest {
             // 담당 브로커를 물을 때 그룹을 저장할 토픽이 생김
             socket.getOutputStream().write(frame(10, 0, 1, name.toByteArray()));
             assertEquals(1, readCorrelationId(in));
+            while (!node.topics().contains("__consumer_offsets")) {
+                Thread.sleep(5);
+            }
             socket.getOutputStream().write(frame(11, 2, 2, body.toByteArray()));
             assertEquals(2, readCorrelationId(in));
             assertEquals(broker.groups().getFirst().members().getFirst().id(),
@@ -145,7 +149,7 @@ class SocketServerTest {
 
     @Test
     void 응답을_안_읽어도_다른_접속은_정상() throws Exception {
-        topics.create("wide", 1_000);
+        node.createTopic("wide", 1_000);
         try (Socket slow = connect(); Socket other = connect()) {
             byte[] all = {-1, -1, -1, -1};
             int count = 200; // 응답 약 5MB 어치 - 소켓 버퍼보다 큼
@@ -204,7 +208,7 @@ class SocketServerTest {
 
     @Test
     void 새_메시지를_기다리는_접속이_처리_스레드보다_많아도_다른_접속은_정상() throws IOException {
-        topics.create("t", 1);
+        node.createTopic("t", 1);
         // Fetch v4 - 60초, 최소 1바이트, t 의 파티션 0 을 처음부터
         byte[] wait = HexFormat.of().parseHex("ffffffff" + "0000ea60" + "00000001" + "00100000" + "00"
                 + "00000001" + "000174" + "00000001" + "00000000" + "0000000000000000" + "00100000");
@@ -225,8 +229,8 @@ class SocketServerTest {
 
     @Test
     void 새_메시지를_기다리는_동안에도_읽는_위치가_보임() throws Exception {
-        topics.create("t", 1);
-        topics.all().getFirst().partitions().getFirst().log().append(RecordBatch.next(Batches.of(1, "a", "b", "c")), 0);
+        node.createTopic("t", 1);
+        node.topics().all().getFirst().partitions().getFirst().log().append(RecordBatch.next(Batches.of(1, "a", "b", "c")), 0);
         // Fetch v4 - 60초, 최소 1바이트, t 의 파티션 0 을 오프셋 3부터, 없는 파티션 7
         byte[] wait = HexFormat.of().parseHex("ffffffff" + "0000ea60" + "00000001" + "00100000" + "00"
                 + "00000001" + "000174" + "00000002" + "00000000" + "0000000000000003" + "00100000"

@@ -34,7 +34,7 @@ final class DashboardJson {
         Json.field(out, "now", System.currentTimeMillis());
         Json.name(out, "apis");
         out.append('[');
-        for (Api api : Api.values()) {
+        for (Api api : Api.open()) {
             Json.separate(out);
             out.append('{');
             Json.field(out, "key", api.key());
@@ -104,8 +104,9 @@ final class DashboardJson {
             Json.field(out, "index", partition.index());
             Json.field(out, "leader", partition.leader());
             Json.field(out, "epoch", partition.leaderEpoch());
-            Json.field(out, "startOffset", partition.log().startOffset());
-            Json.field(out, "endOffset", partition.log().endOffset());
+            // 다른 브로커에만 있는 메시지는 아직 표시 없음
+            Json.field(out, "startOffset", partition.log() == null ? 0 : partition.log().startOffset());
+            Json.field(out, "endOffset", partition.log() == null ? 0 : partition.log().endOffset());
             Json.name(out, "replicas");
             out.append(partition.replicas());
             Json.name(out, "isr");

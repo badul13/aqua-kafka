@@ -31,6 +31,33 @@ public record RequestHeader(Api api, int version, int correlationId, String clie
         return new RequestHeader(api, version, header.int32("CorrelationId"), clientId == null ? "" : clientId);
     }
 
+    /** 다른 브로커로 보낼 때 - 전체 길이 4바이트 + 머리 + 본문 */
+    public byte[] request(Struct body) {
+        ByteWriter out = new ByteWriter();
+        out.int32(0);
+        Codec.write(Api.REQUEST_HEADER, api.requestHeaderVersion(version), new Struct()
+                .set("RequestApiKey", (short) api.key()).set("RequestApiVersion", (short) version)
+                .set("CorrelationId", correlationId).set("ClientId", clientId), out);
+        Codec.write(api.request(), version, body, out);
+        out.int32At(0, out.size() - 4);
+        return out.toByteArray();
+    }
+
+    /**
+     * 내가 보낸 요청의 응답 본문
+     *
+     * @param in 길이 4바이트 다음부터
+     * @throws InvalidRequestException 짝이 안 맞거나 해석 불가
+     */
+    public Struct readResponse(ByteBuffer in) {
+        Struct header = Codec.read(Api.RESPONSE_HEADER, api.responseHeaderVersion(version), in, Spans.NONE);
+        if (header.int32("CorrelationId") != correlationId) {
+            throw new InvalidRequestException("Correlation id for response (" + header.int32("CorrelationId")
+                    + ") does not match request (" + correlationId + ")");
+        }
+        return Codec.read(api.response(), version, in, Spans.NONE);
+    }
+
     /** 본문을 읽지 않고 v0 으로 UNSUPPORTED_VERSION 응답할 요청 */
     public boolean unsupportedVersion() {
         return !api.supports(version);

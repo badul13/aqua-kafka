@@ -8,6 +8,8 @@ public enum Type {
     BOOL("bool"),
     INT8("int8"),
     INT16("int16"),
+    /** 포트 번호 */
+    UINT16("uint16"),
     INT32("int32"),
     INT64("int64"),
     UUID("uuid"),
@@ -38,7 +40,7 @@ public enum Type {
             case BOOL -> false;
             case INT8 -> (byte) 0;
             case INT16 -> (short) 0;
-            case INT32 -> 0;
+            case INT32, UINT16 -> 0;
             case INT64 -> 0L;
             case UUID -> Uuids.ZERO;
             case STRING -> "";

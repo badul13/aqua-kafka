@@ -150,6 +150,16 @@ final class Index implements AutoCloseable {
         this.tail = tail;
     }
 
+    /** offset 부터 뒤의 메시지를 가리키는 항목 제거 */
+    void truncate(long offset) throws IOException {
+        int count = tail.count;
+        while (count > 0 && offset(entry(count - 1)) >= offset) {
+            count--;
+        }
+        tail = new Tail(count, count == 0 ? start() : entry(count - 1));
+        trim();
+    }
+
     void reset() {
         tail = new Tail(0, start());
     }

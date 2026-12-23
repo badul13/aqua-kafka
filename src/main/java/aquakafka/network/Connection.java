@@ -32,6 +32,10 @@ final class Connection {
     /** 이 접속으로 그룹에 참가해 하트비트를 보내는 멤버의 번호 */
     volatile String member = "";
     final ReadPositions reads = new ReadPositions();
+    /** 다른 브로커의 접속 - 화면에서 제외 */
+    volatile boolean fromBroker;
+    /** 화면에 접속을 알렸는지 - 첫 요청을 봐야 누구인지 앎, 통신 스레드만 */
+    boolean announced;
 
     private final long openedAt = System.currentTimeMillis();
     private byte[] frame = new byte[4];

@@ -1,8 +1,8 @@
 package aquakafka;
 
-import aquakafka.broker.Topics;
+import aquakafka.broker.Node;
 import aquakafka.group.GroupConfig;
-import aquakafka.storage.MetadataLog;
+import aquakafka.raft.Voter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class OptionsTest {
@@ -34,30 +35,48 @@ class OptionsTest {
 
     @Test
     void 토픽_옵션_여러_개(@TempDir Path data) throws IOException {
-        Options options = Options.parse("--topic", "orders:3", "--num-partitions", "2", "--topic", "logs");
+        Options options = Options.parse("--topic", "orders:3", "--num-partitions", "2", "--topic", "logs",
+                "--log-dir", data.toString());
         for (int start = 0; start < 2; start++) {
             // 두 번째는 재시작 - 이미 있는 토픽은 그대로
-            try (Topics topics = options.openTopics(MetadataLog.open(data))) {
-                assertEquals(List.of("logs:2", "orders:3"), topics.all().stream()
+            try (Node node = new Node(options.nodeConfig(9092))) {
+                node.start();
+                node.ready().join();
+                options.topics.forEach(node::createTopic);
+                assertEquals(List.of("logs:2", "orders:3"), node.topics().all().stream()
                         .map(topic -> topic.name() + ":" + topic.partitions().size()).toList());
             }
         }
     }
 
     @Test
-    void 잘못된_값은_거절(@TempDir Path data) throws IOException {
+    void 잘못된_값은_거절() {
         for (String[] args : new String[][] {
                 {"--nope"}, {"--port"}, {"--port", "70000"}, {"--port", "x"}, {"--topic", "a:0"},
-                {"--topic", "a", "--topic", "a:2"}, {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
+                {"--topic", "a", "--topic", "a:2"}, {"--topic", "a b"}, {"--topic", "__cluster_metadata"}, {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
                 {"--log-segment-bytes", "1048575"}, {"--log-retention-ms", "0"}, {"--log-retention-bytes", "-2"},
                 {"--offsets-topic-num-partitions", "0"}, {"--offsets-retention-minutes", "0"},
                 {"--group-initial-rebalance-delay-ms", "-1"}, {"--group-max-size", "0"},
                 // 기본 최소값 6초보다 짧은 최대값
-                {"--group-max-session-timeout-ms", "5999"}}) {
+                {"--group-max-session-timeout-ms", "5999"},
+                {"--controller-quorum-voters", "1@a"}, {"--controller-quorum-voters", "1@a:1,1@b:2"},
+                // 자신(1)이 없음
+                {"--controller-quorum-voters", "2@a:1,3@b:2"},
+                {"--broker-session-timeout-ms", "2000"}}) {
             assertThrows(Options.Invalid.class, () -> Options.parse(args), String.join(" ", args));
         }
-        try (MetadataLog metadata = MetadataLog.open(data)) {
-            assertThrows(Options.Invalid.class, () -> Options.parse("--topic", "a b").openTopics(metadata));
-        }
+    }
+
+    @Test
+    void 여러_대로_묶으면_나머지는_적힌_대로() {
+        Options options = Options.parse("--node-id", "2", "--controller-quorum-voters", "3@c:9094,1@a:9092,2@b:9093");
+        assertEquals(9093, options.port);
+        assertEquals("b", options.advertisedHost);
+        assertEquals(List.of(new Voter(1, "a", 9092), new Voter(2, "b", 9093), new Voter(3, "c", 9094)),
+                options.nodeConfig(9093).cluster().voters());
+        // 적은 순서가 달라도 같은 클러스터
+        assertEquals(options.clusterId, Options.parse("--controller-quorum-voters", "1@a:9092,2@b:9093,3@c:9094")
+                .clusterId);
+        assertNotEquals(options.clusterId, Options.parse("--controller-quorum-voters", "1@a:9092").clusterId);
     }
 }

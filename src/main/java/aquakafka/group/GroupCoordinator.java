@@ -5,6 +5,7 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.storage.PartitionLog;
+import aquakafka.util.BackgroundTimer;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -14,7 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -31,29 +32,31 @@ public final class GroupCoordinator implements AutoCloseable {
     private static final long STOP_SECONDS = 5;
 
     private final GroupConfig config;
-    private final ScheduledThreadPoolExecutor scheduler;
-    /** __consumer_offsets 의 파티션마다 하나 - 읽지 못한 파티션은 null, 토픽이 없으면 빈 배열 */
+    private final ScheduledExecutorService scheduler;
+    /** __consumer_offsets 의 파티션마다 하나 - 맡지 않았거나 읽지 못한 파티션은 null, 토픽이 없으면 빈 배열 */
     private volatile GroupShard[] shards = {};
 
     public GroupCoordinator(GroupConfig config) {
         this.config = config;
-        scheduler = new ScheduledThreadPoolExecutor(1, task -> {
-            Thread thread = new Thread(task, "group-timer");
-            thread.setDaemon(true);
-            return thread;
-        }, new ScheduledThreadPoolExecutor.DiscardPolicy());
-        // 하트비트마다 새로 걸어 취소된 것이 쌓임
-        scheduler.setRemoveOnCancelPolicy(true);
+        scheduler = BackgroundTimer.create("group-timer");
     }
 
     public GroupConfig config() {
         return config;
     }
 
-    /** __consumer_offsets 가 생겼거나 저장된 것을 열었을 때 - 저장된 그룹까지 불러온 뒤 요청을 받음 */
+    /**
+     * 맡을 파티션이 정해졌을 때 - 새로 맡은 것은 저장된 그룹까지 불러온 뒤 요청을 받음
+     *
+     * @param logs __consumer_offsets 의 파티션마다 하나 - 맡지 않은 파티션은 null
+     */
     public void open(List<PartitionLog> logs) {
-        GroupShard[] opened = new GroupShard[logs.size()];
+        GroupShard[] before = shards;
+        GroupShard[] opened = Arrays.copyOf(before, logs.size());
         for (int i = 0; i < opened.length; i++) {
+            if (logs.get(i) == null || opened[i] != null) {
+                continue;
+            }
             GroupShard shard = new GroupShard(logs.get(i), config, scheduler);
             try {
                 synchronized (shard) {
@@ -90,7 +93,7 @@ public final class GroupCoordinator implements AutoCloseable {
     }
 
     /** 음수 해시의 절댓값, 뒤집을 수 없는 최솟값은 0 (Utils.abs) */
-    private static int partitionOf(String groupId, int partitions) {
+    public static int partitionOf(String groupId, int partitions) {
         int hash = groupId.hashCode();
         return (hash == Integer.MIN_VALUE ? 0 : Math.abs(hash)) % partitions;
     }

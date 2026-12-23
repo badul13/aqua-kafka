@@ -1,19 +1,24 @@
 package aquakafka;
 
-import aquakafka.broker.Broker;
-import aquakafka.broker.Topic;
-import aquakafka.broker.Topics;
+import aquakafka.broker.Node;
+import aquakafka.cluster.ClusterConfig;
+import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupConfig;
+import aquakafka.protocol.Uuids;
+import aquakafka.raft.QuorumTiming;
+import aquakafka.raft.Voter;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
 
-import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /** 명령줄 옵션 - Kafka 에도 있는 설정은 같은 이름에서 '.' 만 '-' 로 */
@@ -28,12 +33,21 @@ final class Options {
     /** Kafka 가 받는 가장 작은 값 */
     private static final int MIN_SEGMENT_BYTES = 1024 * 1024;
 
-    int port = 9092;
+    private static final int DEFAULT_PORT = 9092;
+
+    /** 안 정하면 voters 에 적힌 자기 포트 */
+    int port = -1;
     /** 루프백 - 방화벽 팝업 회피, 다른 컴퓨터에서 붙을 때만 0.0.0.0 */
     String bind = "127.0.0.1";
-    /** 안 정하면 bind 주소 그대로 */
+    /** 안 정하면 voters 에 적힌 자기 주소, 한 대면 bind 주소 그대로 */
     String advertisedHost;
     int nodeId = 1;
+    /** 자신을 포함한 브로커 전부 - 비어 있으면 한 대 */
+    List<Voter> voters = List.of();
+    /** 안 정하면 voters 에서 만듦 - 브로커마다 같은 값이 나오게, 한 대면 처음 켤 때 무작위로 */
+    String clusterId;
+    int sessionTimeout = ClusterConfig.SESSION_TIMEOUT;
+    int heartbeatInterval = ClusterConfig.HEARTBEAT_INTERVAL;
     Path logDir = Path.of("data");
     int numPartitions = 1;
     boolean autoCreateTopics = true;
@@ -69,6 +83,12 @@ final class Options {
                 case "--bind" -> options.bind = value(name, words);
                 case "--advertised-host" -> options.advertisedHost = value(name, words);
                 case "--node-id" -> options.nodeId = number(name, value(name, words), 0, Integer.MAX_VALUE);
+                case "--controller-quorum-voters" -> options.voters = voters(name, value(name, words));
+                case "--cluster-id" -> options.clusterId = value(name, words);
+                case "--broker-session-timeout-ms" ->
+                        options.sessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--broker-heartbeat-interval-ms" ->
+                        options.heartbeatInterval = number(name, value(name, words), 1, Integer.MAX_VALUE);
                 case "--log-dir" -> options.logDir = path(name, value(name, words));
                 case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
                 case "--auto-create-topics-enable" -> options.autoCreateTopics = bool(name, value(name, words));
@@ -99,6 +119,7 @@ final class Options {
                 default -> throw new Invalid("모르는 옵션: " + name);
             }
         }
+        options.fillFromVoters();
         if (options.advertisedHost == null) {
             if (options.bind.equals("0.0.0.0") || options.bind.equals("::")) {
                 // "모든 주소"는 클라이언트가 접속할 수 있는 주소가 아님
@@ -109,47 +130,63 @@ final class Options {
         if (options.maxSessionTimeout < options.minSessionTimeout) {
             throw new Invalid("--group-max-session-timeout-ms 값은 --group-min-session-timeout-ms 이상");
         }
+        if (options.sessionTimeout <= options.heartbeatInterval) {
+            throw new Invalid("--broker-session-timeout-ms 값은 --broker-heartbeat-interval-ms 보다 커야 함");
+        }
         return options;
+    }
+
+    private void fillFromVoters() {
+        if (!voters.isEmpty()) {
+            Voter self = voters.stream().filter(voter -> voter.id() == nodeId).findFirst().orElseThrow(() ->
+                    new Invalid("--controller-quorum-voters 에 --node-id " + nodeId + " 없음"));
+            port = port < 0 ? self.port() : port;
+            advertisedHost = advertisedHost == null ? self.host() : advertisedHost;
+            clusterId = clusterId == null ? Uuids.text(UUID.nameUUIDFromBytes(
+                    voters.toString().getBytes(StandardCharsets.UTF_8))) : clusterId;
+        }
+        port = port < 0 ? DEFAULT_PORT : port;
     }
 
     private void topic(String text) {
         int colon = text.lastIndexOf(':');
         String name = colon < 0 ? text : text.substring(0, colon);
         int partitions = colon < 0 ? -1 : number("--topic", text.substring(colon + 1), 1, 10_000);
+        if (TopicNames.problem(name) != null || name.equals(TopicNames.CLUSTER_METADATA)) {
+            throw new Invalid("--topic 에 쓸 수 없는 이름: " + name);
+        }
         if (topics.putIfAbsent(name, partitions) != null) {
             throw new Invalid("--topic 중복: " + name);
         }
     }
 
-    /**
-     * 저장된 토픽에 --topic 을 더함 - 이미 있는 토픽은 그대로
-     *
-     * @throws Invalid --topic 이름이 규칙 위반
-     */
-    Topics openTopics(MetadataLog metadata) throws IOException {
-        Topics opened = new Topics(nodeId, numPartitions, metadata, new LogConfig(segmentBytes, rollMillis,
-                retentionBytes, retentionMillis, retentionCheckMillis, LogConfig.DEFAULT.indexIntervalBytes()));
-        topics.forEach((name, partitions) -> {
-            try {
-                if (!opened.contains(name)) {
-                    opened.create(name, partitions);
-                }
-            } catch (Topic.Rejected e) {
-                opened.close();
-                throw new Invalid("--topic " + name + ": " + e.getMessage());
-            }
-        });
-        return opened;
-    }
-
     /** @param port 실제로 열린 포트 - --port 0 이면 OS 가 고른 번호 */
-    Broker.Config brokerConfig(String clusterId, int port) {
-        return new Broker.Config(nodeId, clusterId, advertisedHost, port, autoCreateTopics);
+    Node.Config nodeConfig(int port) {
+        ClusterConfig cluster = new ClusterConfig(nodeId, voters.isEmpty()
+                ? List.of(new Voter(nodeId, advertisedHost, port)) : voters, QuorumTiming.DEFAULT, sessionTimeout,
+                heartbeatInterval, numPartitions);
+        LogConfig log = new LogConfig(segmentBytes, rollMillis, retentionBytes, retentionMillis, retentionCheckMillis,
+                LogConfig.DEFAULT.indexIntervalBytes());
+        return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig());
     }
 
     GroupConfig groupConfig() {
         return new GroupConfig(offsetsPartitions, initialRebalanceDelay, minSessionTimeout, maxSessionTimeout,
                 maxGroupSize, TimeUnit.MINUTES.toMillis(offsetsRetentionMinutes), offsetsCheckMillis);
+    }
+
+    /** 번호순 - 브로커마다 다른 순서로 적어도 같은 클러스터 */
+    private static List<Voter> voters(String name, String text) {
+        try {
+            List<Voter> voters = Arrays.stream(text.split(",")).map(Voter::parse)
+                    .sorted(Comparator.comparingInt(Voter::id)).toList();
+            if (voters.stream().map(Voter::id).distinct().count() == voters.size()) {
+                return voters;
+            }
+        } catch (IllegalArgumentException e) {
+            // 아래에서 같은 문구로
+        }
+        throw new Invalid(name + " 모양은 번호@주소:포트,번호@주소:포트: " + text);
     }
 
     private static String value(String name, Iterator<String> words) {

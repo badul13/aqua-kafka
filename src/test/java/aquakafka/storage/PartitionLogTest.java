@@ -569,4 +569,143 @@ class PartitionLogTest {
         reopen(0);
         assertEquals(between(log.startOffset(), 5000), readAll());
     }
+
+    // ── 리더 따라가기 ────────────────────────────────────
+
+    /** 리더 교체 횟수가 epoch 일 때의 메시지 하나 */
+    private void appendIn(int epoch, String value) throws IOException {
+        log.append(BatchValidator.single(Batches.of(1, value), 13), epoch);
+    }
+
+    private static PartitionLog.EpochEnd end(int epoch, long offset) {
+        return new PartitionLog.EpochEnd(epoch, offset);
+    }
+
+    @Test
+    void 리더에게서_받은_배치는_바이트까지_그대로() throws IOException {
+        fillThreePerFile(7);
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+            while (copy.endOffset() < log.endOffset()) {
+                copy.appendCopied(log.read(copy.endOffset(), 200, true).records());
+            }
+            for (long file : files(".log")) {
+                assertArrayEquals(Files.readAllBytes(file(file, ".log")),
+                        Files.readAllBytes(data.resolve("copy-0").resolve(Segment.fileName(file, ".log"))));
+            }
+            ByteBuffer skipped = log.read(0, ALL, true).records();
+            assertThrows(IOException.class, () -> copy.appendCopied(skipped));
+        }
+    }
+
+    @Test
+    void 깨진_채로_받은_배치는_저장하지_않음() throws IOException {
+        append(Batches.of(1, "hello"));
+        ByteBuffer records = log.read(0, ALL, true).records();
+        ByteBuffer broken = ByteBuffer.allocate(records.remaining()).put(records.duplicate()).flip();
+        broken.put(broken.limit() - 2, (byte) 'x');
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+            assertThrows(BatchRejected.class, () -> copy.appendCopied(broken));
+            assertEquals(0, copy.endOffset());
+        }
+    }
+
+    @Test
+    void 끝을_잘라_내면_없던_것처럼_이어_쓰고_재시작해도_같음() throws IOException {
+        for (long cut : new long[] {10, 9, 7, 6, 4, 1, 0}) {
+            log.close();
+            for (Path file : Files.isDirectory(folder()) ? Files.list(folder()).toList() : List.<Path>of()) {
+                Files.delete(file);
+            }
+            open(0);
+            fillThreePerFile(10);
+            assertEquals(cut < 10, log.truncateTo(cut));
+            assertEquals(cut, log.endOffset());
+            assertEquals(between(0, cut), readAll(), "자른 자리 " + cut);
+            assertEquals(cut == 0 ? null : (cut - 1) * 10, cut == 0 ? log.latest() : (Long) log.latest().timestamp());
+            for (long next = cut; next < 12; next++) {
+                assertEquals(next, append(Batches.of(next * 10, "y")));
+            }
+            assertEquals(between(0, 12), readAll());
+            for (long offset = 0; offset < 12; offset++) {
+                assertEquals(offset, log.firstSince(offset * 10).offset());
+            }
+            reopen(cut % 2 == 0 ? CLEAN : 0);
+            assertEquals(between(0, 12), readAll());
+        }
+    }
+
+    @Test
+    void 여러_메시지가_든_배치의_중간은_배치째로_잘라_냄() throws IOException {
+        append(Batches.of(1, "a", "b"));
+        append(Batches.of(5, "c", "d", "e"));
+        assertTrue(log.truncateTo(3));
+        assertEquals(2, log.endOffset());
+        assertEquals(2, append(Batches.of(9, "f")));
+    }
+
+    @Test
+    void 잘라_낸_메시지의_프로듀서_순번은_잊음() throws IOException {
+        append(Batches.from(7, 0, "a"));
+        append(Batches.from(7, 1, "b"));
+        log.truncateTo(1);
+        // 1번이 없던 것이 됐으니 다시 받아야 함 - 중복으로 보면 메시지를 잃음
+        assertEquals(1, append(Batches.from(7, 1, "b")));
+        assertEquals(2, append(Batches.from(7, 2, "c")));
+    }
+
+    @Test
+    void 앞을_모두_버리고_다른_자리부터() throws IOException {
+        fillThreePerFile(7);
+        log.restartAt(100);
+        assertEquals(List.of(100L, 100L), List.of(log.startOffset(), log.endOffset()));
+        assertEquals(100, append(Batches.of(1, "x")));
+        reopen();
+        assertEquals(List.of(100L), readAll());
+        assertEquals(List.of(100L), files(".log"));
+    }
+
+    @Test
+    void 리더_교체마다_시작한_자리로_어긋난_곳을_찾음() throws IOException {
+        appendIn(1, "a");
+        appendIn(1, "b");
+        appendIn(4, "c");
+        for (int start = 0; start < 3; start++) {
+            assertEquals(end(-1, -1), log.endOf(5));
+            assertEquals(end(4, 3), log.endOf(4));
+            assertEquals(end(1, 2), log.endOf(3));
+            assertEquals(end(1, 2), log.endOf(1));
+            assertEquals(end(0, 0), log.endOf(0));
+            assertEquals(List.of(1, 1, 4), List.of(log.epochAt(0), log.epochAt(1), log.epochAt(2)));
+            log.close();
+            if (start == 1) {
+                // 파일이 없으면 메시지에 적힌 횟수로 다시 만듦
+                Files.delete(folder().resolve(LeaderEpochs.CHECKPOINT));
+            }
+            open(CLEAN);
+        }
+        assertEquals(List.of("0", "2", "1 0", "4 2"), Files.readAllLines(folder().resolve(LeaderEpochs.CHECKPOINT)));
+        log.truncateTo(2);
+        assertEquals(1, log.lastEpoch());
+        // 메시지 없이 지나간 임기는 같은 자리의 다음 것으로 대신
+        log.beginEpoch(6);
+        appendIn(7, "d");
+        assertEquals(end(1, 2), log.endOf(6));
+        assertEquals(end(7, 3), log.endOf(7));
+    }
+
+    @Test
+    void 확정된_데까지만_지우고_기다리던_쪽을_깨움() throws IOException {
+        fillThreePerFile(9);
+        config = new LogConfig(config.segmentBytes(), config.rollMillis(), 0, -1, 1000, 200);
+        reopen();
+        List<Long> seen = new ArrayList<>();
+        log.watch(() -> seen.add(log.highWatermark()));
+        log.highWatermark(2);
+        assertEquals(0, log.deleteOld(0));
+        assertTrue(log.highWatermark(4));
+        assertFalse(log.highWatermark(4));
+        assertEquals(1, log.deleteOld(0));
+        assertEquals(3, log.startOffset());
+        assertEquals(List.of(4L), seen);
+    }
 }

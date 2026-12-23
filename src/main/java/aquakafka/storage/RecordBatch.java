@@ -78,6 +78,15 @@ public final class RecordBatch {
 
     /** 브로커가 직접 쓰는 배치 - 압축 없음, 시각은 모두 같음 (MemoryRecordsBuilder) */
     public static RecordBatch of(long timestamp, List<KeyValue> records) {
+        return of(timestamp, records, 0);
+    }
+
+    /** 메시지가 아닌 브로커끼리의 표시 */
+    public static RecordBatch control(long timestamp, KeyValue record) {
+        return of(timestamp, List.of(record), CONTROL_FLAG);
+    }
+
+    private static RecordBatch of(long timestamp, List<KeyValue> records, int attributes) {
         ByteWriter body = new ByteWriter();
         for (int i = 0; i < records.size(); i++) {
             ByteWriter record = new ByteWriter();
@@ -94,6 +103,7 @@ public final class RecordBatch {
         buffer.putInt(LENGTH_AT, buffer.capacity() - BatchFormat.PREFIX_SIZE)
                 .putInt(LEADER_EPOCH_AT, -1)
                 .put(MAGIC_AT, MAGIC)
+                .putShort(ATTRIBUTES_AT, (short) attributes)
                 .putInt(LAST_OFFSET_DELTA_AT, records.size() - 1)
                 .putLong(BASE_TIMESTAMP_AT, timestamp)
                 .putLong(MAX_TIMESTAMP_AT, timestamp)
@@ -167,7 +177,7 @@ public final class RecordBatch {
         return buffer.getInt(COUNT_AT);
     }
 
-    long baseTimestamp() {
+    public long baseTimestamp() {
         return buffer.getLong(BASE_TIMESTAMP_AT);
     }
 

@@ -50,7 +50,7 @@ final class ListOffsetsHandler {
         if (partition == null) {
             return new Struct().error(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION);
         }
-        ErrorCode problem = partition.checkEpoch(request.int32("CurrentLeaderEpoch"));
+        ErrorCode problem = partition.refusal(request.int32("CurrentLeaderEpoch"));
         if (problem != null) {
             return new Struct().error(problem);
         }

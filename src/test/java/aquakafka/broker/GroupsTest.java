@@ -9,7 +9,8 @@ import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.KeyValue;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
+import aquakafka.storage.LogManager;
+import aquakafka.storage.PartitionLog;
 import aquakafka.storage.RecordBatch;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,24 +46,38 @@ class GroupsTest {
     @TempDir
     private Path data;
     private GroupConfig config = new GroupConfig(3, DELAY, 1, LONG, 10, LONG, LONG);
+    private Node node;
     private Topics topics;
     private Broker broker;
 
     @BeforeEach
     void open() throws IOException {
-        MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata, config);
+        start();
         if (!topics.contains("t")) {
-            topics.create("t", 4);
-            findCoordinator();
+            node.createTopic("t", 4);
+            coordinator();
         }
+    }
+
+    private void start() throws IOException {
+        node = Nodes.start(data, 1, false, LogConfig.DEFAULT, config);
+        topics = node.topics();
+        broker = node.broker();
+    }
+
+    /** 저장할 토픽이 생길 때까지 다시 물음 */
+    private Struct coordinator() {
+        Struct found = findCoordinator();
+        while (found.int16("ErrorCode") != 0) {
+            Thread.onSpinWait();
+            found = findCoordinator();
+        }
+        return found;
     }
 
     @AfterEach
     void close() {
-        broker.close();
-        topics.close();
+        node.close();
     }
 
     private void restart() throws IOException {
@@ -219,19 +234,15 @@ class GroupsTest {
 
     @Test
     void 담당_브로커는_저장할_토픽부터_만듦() throws IOException {
-        broker.close();
-        topics.close();
+        close();
         Files.walk(data).sorted((a, b) -> b.compareTo(a)).filter(path -> !path.equals(data))
                 .forEach(path -> path.toFile().delete());
-        MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata, config);
+        start();
         assertEquals(ErrorCode.NOT_COORDINATOR, error(consumer().request()));
         Struct first = findCoordinator();
         assertEquals(ErrorCode.COORDINATOR_NOT_AVAILABLE.code(), first.int16("ErrorCode"));
         assertEquals(-1, first.int32("NodeId"));
-        Struct second = findCoordinator();
-        assertEquals(0, second.int16("ErrorCode"));
+        Struct second = coordinator();
         assertEquals(1, second.int32("NodeId"));
         assertEquals(3, topics.get("__consumer_offsets").partitions().size());
     }
@@ -490,10 +501,10 @@ class GroupsTest {
         int broken = "g".hashCode() % 3;
         close();
         // 키의 종류는 맞고 내용이 모자란 기록 하나
-        MetadataLog metadata = MetadataLog.open(data);
-        try (Topics raw = new Topics(1, 1, metadata, LogConfig.DEFAULT)) {
-            raw.get("__consumer_offsets").partition(broken).log().append(RecordBatch.of(1,
-                    List.of(new KeyValue(ByteBuffer.wrap(new byte[] {0, 2, 0, 9}), null))), 0);
+        try (LogManager logs = new LogManager(data, LogConfig.DEFAULT)) {
+            PartitionLog log = logs.open("__consumer_offsets", broken, LogConfig.DEFAULT);
+            logs.add(log);
+            log.append(RecordBatch.of(1, List.of(new KeyValue(ByteBuffer.wrap(new byte[] {0, 2, 0, 9}), null))), 0);
         }
         open();
         assertEquals(ErrorCode.NOT_COORDINATOR, a.heartbeat());

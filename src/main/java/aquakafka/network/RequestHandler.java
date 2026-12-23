@@ -56,9 +56,11 @@ final class RequestHandler implements Runnable {
         }
         boolean expected = Broker.expectsResponse(request.header(), request.body());
         byte[] response = expected ? request.header().response(result) : NO_RESPONSE;
-        // 보내기 전에 기록 - 응답을 받은 클라이언트의 접속 종료보다 앞 순번
-        recorder.exchanged(request.connection().id, request.receivedAt(), System.nanoTime() - request.started(),
-                request.header(), request.body(), result, request.frame(), response, broker.topics()::nameOf);
+        if (!request.connection().fromBroker) {
+            // 보내기 전에 기록 - 응답을 받은 클라이언트의 접속 종료보다 앞 순번
+            recorder.exchanged(request.connection().id, request.receivedAt(), System.nanoTime() - request.started(),
+                    request.header(), request.body(), result, request.frame(), response, broker.topics()::nameOf);
+        }
         // 응답을 안 기다리는 클라이언트에게 실패를 알리는 방법은 접속 종료뿐
         boolean silentFailure = !expected && result.firstError() != 0;
         request.processor().respond(request.connection(), silentFailure ? null : response);

@@ -1,14 +1,14 @@
 package aquakafka.observe;
 
 import aquakafka.broker.Broker;
-import aquakafka.broker.Topics;
+import aquakafka.broker.Node;
+import aquakafka.broker.Nodes;
 import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,29 +28,26 @@ class NarrationTest {
 
     @TempDir
     private Path data;
-    private Topics topics;
+    private Node node;
     private Broker broker;
     /** 마지막 응답 */
     private Struct response;
 
     @BeforeEach
     void open() throws IOException {
-        MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 1, metadata, LogConfig.DEFAULT);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, false), topics, metadata,
-                new GroupConfig(1, 0, 1, 60_000, 10, 60_000, 60_000));
+        node = Nodes.start(data, 1, false, LogConfig.DEFAULT, new GroupConfig(1, 0, 1, 60_000, 10, 60_000, 60_000));
+        broker = node.broker();
     }
 
     @AfterEach
     void close() {
-        broker.close();
-        topics.close();
+        node.close();
     }
 
     private Narration tell(Api api, int version, Struct request) {
         RequestHeader header = new RequestHeader(api, version, 1, "");
         response = broker.handle(header, request, "/127.0.0.1", positions -> { }).join();
-        return Narration.of(header, request, response, false, topics::nameOf);
+        return Narration.of(header, request, response, false, node.topics()::nameOf);
     }
 
     private Narration create(boolean check, String... names) {
@@ -101,6 +98,13 @@ class NarrationTest {
                 new Struct().set("KeyType", (byte) 0).set("CoordinatorKeys", List.of(groups)));
     }
 
+    /** 그룹을 저장할 토픽이 생길 때까지 */
+    private void waitForCoordinator() throws InterruptedException {
+        while (!node.topics().contains("__consumer_offsets")) {
+            Thread.sleep(5);
+        }
+    }
+
     private static Struct member(String id, int generation) {
         return new Struct().set("GroupId", "g").set("MemberId", id).set("GenerationId", generation)
                 .set("GroupInstanceId", null);
@@ -139,9 +143,10 @@ class NarrationTest {
     }
 
     @Test
-    void 그룹_참가부터_탈퇴까지() {
+    void 그룹_참가부터_탈퇴까지() throws InterruptedException {
         create(false, "a");
         assertEquals(refused("그룹 담당 브로커 조회", "담당 브로커 준비 중"), find("g"));
+        waitForCoordinator();
         assertEquals(told("그룹 담당 브로커 조회", "브로커 1"), find("g"));
         assertEquals(told("그룹 참가", "멤버 번호 발급"), tell(Api.JOIN_GROUP, 9, join("")));
         String id = response.string("MemberId");
@@ -164,9 +169,10 @@ class NarrationTest {
     }
 
     @Test
-    void 읽은_위치와_그룹_관리() {
+    void 읽은_위치와_그룹_관리() throws InterruptedException {
         create(false, "a", "b");
         find("g");
+        waitForCoordinator();
         assertEquals(told("읽은 위치 저장", "파티션 1 · 오프셋 15", "a"),
                 tell(Api.OFFSET_COMMIT, 9, commit("", -1, "a", 1)));
         assertEquals(told("읽은 위치 저장", "파티션 2곳 완료", "b"),

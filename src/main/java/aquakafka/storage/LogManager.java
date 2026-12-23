@@ -1,5 +1,7 @@
 package aquakafka.storage;
 
+import aquakafka.util.BackgroundTimer;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,7 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -37,20 +39,15 @@ public final class LogManager implements AutoCloseable {
     private final boolean cleanShutdown;
     private final Map<String, Long> recoveryPoints;
     private final Queue<PartitionLog> logs = new ConcurrentLinkedQueue<>();
-    private final ScheduledThreadPoolExecutor background;
+    private final ScheduledExecutorService background;
 
     public LogManager(Path directory, LogConfig config) throws IOException {
         this.directory = directory;
         this.config = config;
         recoveryPoints = readRecoveryPoints();
         cleanShutdown = Files.deleteIfExists(directory.resolve(CLEAN_SHUTDOWN));
-        // 종료 뒤에 들어온 일은 버림 - 닫을 때 남은 것까지 처리
-        background = new ScheduledThreadPoolExecutor(1, task -> {
-            Thread thread = new Thread(task, "log-background");
-            thread.setDaemon(true);
-            return thread;
-        }, new ScheduledThreadPoolExecutor.DiscardPolicy());
-        background.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        // 종료 뒤에 버려진 일은 닫을 때 처리
+        background = BackgroundTimer.create("log-background");
         every(config.retentionCheckMillis(), () -> each("오래된 파일 삭제", this::deleteOld));
         every(CHECKPOINT_MILLIS, this::checkpoint);
         every(EXPIRATION_CHECK_MILLIS, () -> each("프로듀서 정리",
@@ -88,6 +85,11 @@ public final class LogManager implements AutoCloseable {
         String name = topic + "-" + partition;
         return PartitionLog.open(directory.resolve(name), config,
                 cleanShutdown ? Long.MAX_VALUE : recoveryPoints.getOrDefault(name, 0L), background);
+    }
+
+    /** 컨트롤러의 로그 - 지우지 않고, 열 때마다 전부 다시 검사하므로 뒤에서 하는 일에서 제외 (KafkaMetadataLog) */
+    public PartitionLog openMetadata(Path directory) throws IOException {
+        return PartitionLog.open(directory, config.keepingAll(config.segmentBytes()), 0, background);
     }
 
     public void add(PartitionLog log) {

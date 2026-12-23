@@ -81,6 +81,11 @@ public final class Struct {
         return (UUID) values.get(name);
     }
 
+    /** 구조체 하나 - 없으면 null */
+    public Struct struct(String name) {
+        return (Struct) values.get(name);
+    }
+
     /** null 이면 null 배열 */
     @SuppressWarnings("unchecked")
     public List<Struct> structs(String name) {

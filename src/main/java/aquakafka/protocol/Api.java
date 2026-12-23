@@ -12,10 +12,15 @@ import static aquakafka.protocol.Type.INT64;
 import static aquakafka.protocol.Type.INT8;
 import static aquakafka.protocol.Type.RECORDS;
 import static aquakafka.protocol.Type.STRING;
+import static aquakafka.protocol.Type.UINT16;
 import static aquakafka.protocol.Type.UUID;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+
 /**
- * 처리하는 요청 종류 - ApiVersions 응답으로 알리는 목록
+ * 처리하는 요청 종류 - 브로커끼리 쓰는 것을 빼면 ApiVersions 응답으로 알리는 목록
  * 필드 이름·버전·태그는 Kafka 4.3.0 의 clients/src/main/resources/common/message 정의 그대로
  */
 public enum Api {
@@ -451,7 +456,131 @@ public enum Api {
                             field("Name", STRING, "0+"),
                             array("Partitions", "0+",
                                     field("PartitionIndex", INT32, "0+"),
-                                    field("ErrorCode", INT16, "0+")))));
+                                    field("ErrorCode", INT16, "0+"))))),
+
+    VOTE(52, "Vote", 0, 2,
+            Schema.of("VoteRequest", "0+",
+                    field("ClusterId", STRING, "0+").nullable("0+").fallback(null),
+                    field("VoterId", INT32, "1+").fallback(-1),
+                    array("Topics", "0+",
+                            field("TopicName", STRING, "0+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("ReplicaEpoch", INT32, "0+"),
+                                    field("ReplicaId", INT32, "0+"),
+                                    field("ReplicaDirectoryId", UUID, "1+"),
+                                    field("VoterDirectoryId", UUID, "1+"),
+                                    field("LastOffsetEpoch", INT32, "0+"),
+                                    field("LastOffset", INT64, "0+"),
+                                    field("PreVote", BOOL, "2+")))),
+            Schema.of("VoteResponse", "0+",
+                    field("ErrorCode", INT16, "0+"),
+                    array("Topics", "0+",
+                            field("TopicName", STRING, "0+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("ErrorCode", INT16, "0+"),
+                                    field("LeaderId", INT32, "0+"),
+                                    field("LeaderEpoch", INT32, "0+"),
+                                    field("VoteGranted", BOOL, "0+"))),
+                    nodeEndpoints("1+"))),
+
+    BEGIN_QUORUM_EPOCH(53, "BeginQuorumEpoch", 0, 1,
+            Schema.of("BeginQuorumEpochRequest", "1+",
+                    field("ClusterId", STRING, "0+").nullable("0+").fallback(null),
+                    field("VoterId", INT32, "1+").fallback(-1),
+                    array("Topics", "0+",
+                            field("TopicName", STRING, "0+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("VoterDirectoryId", UUID, "1+"),
+                                    field("LeaderId", INT32, "0+"),
+                                    field("LeaderEpoch", INT32, "0+"))),
+                    leaderEndpoints()),
+            Schema.of("BeginQuorumEpochResponse", "1+",
+                    field("ErrorCode", INT16, "0+"),
+                    quorumResult(),
+                    nodeEndpoints("1+"))),
+
+    END_QUORUM_EPOCH(54, "EndQuorumEpoch", 0, 1,
+            Schema.of("EndQuorumEpochRequest", "1+",
+                    field("ClusterId", STRING, "0+").nullable("0+").fallback(null),
+                    array("Topics", "0+",
+                            field("TopicName", STRING, "0+"),
+                            array("Partitions", "0+",
+                                    field("PartitionIndex", INT32, "0+"),
+                                    field("LeaderId", INT32, "0+"),
+                                    field("LeaderEpoch", INT32, "0+"),
+                                    arrayOf("PreferredSuccessors", INT32, "0"),
+                                    array("PreferredCandidates", "1+",
+                                            field("CandidateId", INT32, "1+"),
+                                            field("CandidateDirectoryId", UUID, "1+")))),
+                    leaderEndpoints()),
+            Schema.of("EndQuorumEpochResponse", "1+",
+                    field("ErrorCode", INT16, "0+"),
+                    quorumResult(),
+                    nodeEndpoints("1+"))),
+
+    ENVELOPE(58, "Envelope", 0, 0,
+            Schema.of("EnvelopeRequest", "0+",
+                    field("RequestData", BYTES, "0+"),
+                    field("RequestPrincipal", BYTES, "0+").nullable("0+").fallback(null),
+                    field("ClientHostAddress", BYTES, "0+")),
+            Schema.of("EnvelopeResponse", "0+",
+                    field("ResponseData", BYTES, "0+").nullable("0+").fallback(null),
+                    field("ErrorCode", INT16, "0+"))),
+
+    BROKER_REGISTRATION(62, "BrokerRegistration", 0, 4,
+            Schema.of("BrokerRegistrationRequest", "0+",
+                    field("BrokerId", INT32, "0+"),
+                    field("ClusterId", STRING, "0+"),
+                    field("IncarnationId", UUID, "0+"),
+                    array("Listeners", "0+",
+                            field("Name", STRING, "0+"),
+                            field("Host", STRING, "0+"),
+                            field("Port", UINT16, "0+"),
+                            field("SecurityProtocol", INT16, "0+")),
+                    array("Features", "0+",
+                            field("Name", STRING, "0+"),
+                            field("MinSupportedVersion", INT16, "0+"),
+                            field("MaxSupportedVersion", INT16, "0+")),
+                    field("Rack", STRING, "0+").nullable("0+").fallback(null),
+                    field("IsMigratingZkBroker", BOOL, "1+"),
+                    arrayOf("LogDirs", UUID, "2+"),
+                    field("PreviousBrokerEpoch", INT64, "3+").fallback(-1L)),
+            Schema.of("BrokerRegistrationResponse", "0+",
+                    field("ThrottleTimeMs", INT32, "0+"),
+                    field("ErrorCode", INT16, "0+"),
+                    field("BrokerEpoch", INT64, "0+").fallback(-1L))),
+
+    BROKER_HEARTBEAT(63, "BrokerHeartbeat", 0, 1,
+            Schema.of("BrokerHeartbeatRequest", "0+",
+                    field("BrokerId", INT32, "0+"),
+                    field("BrokerEpoch", INT64, "0+").fallback(-1L),
+                    field("CurrentMetadataOffset", INT64, "0+"),
+                    field("WantFence", BOOL, "0+"),
+                    field("WantShutDown", BOOL, "0+"),
+                    arrayOf("OfflineLogDirs", UUID, "1+").tagged(0)),
+            Schema.of("BrokerHeartbeatResponse", "0+",
+                    field("ThrottleTimeMs", INT32, "0+"),
+                    field("ErrorCode", INT16, "0+"),
+                    field("IsCaughtUp", BOOL, "0+"),
+                    field("IsFenced", BOOL, "0+").fallback(true),
+                    field("ShouldShutDown", BOOL, "0+"))),
+
+    ALLOCATE_PRODUCER_IDS(67, "AllocateProducerIds", 0, 0,
+            Schema.of("AllocateProducerIdsRequest", "0+",
+                    field("BrokerId", INT32, "0+"),
+                    field("BrokerEpoch", INT64, "0+").fallback(-1L)),
+            Schema.of("AllocateProducerIdsResponse", "0+",
+                    field("ThrottleTimeMs", INT32, "0+"),
+                    field("ErrorCode", INT16, "0+"),
+                    field("ProducerIdStart", INT64, "0+"),
+                    field("ProducerIdLen", INT32, "0+")));
+
+    /** 브로커끼리만 쓰는 요청 - 클라이언트에게는 알리지 않음 */
+    private static final Set<Api> INTERNAL = Set.of(VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ENVELOPE,
+            BROKER_REGISTRATION, BROKER_HEARTBEAT, ALLOCATE_PRODUCER_IDS);
 
     static final Schema REQUEST_HEADER = Schema.of("RequestHeader", "2+",
             field("RequestApiKey", INT16, "0+"),
@@ -476,6 +605,40 @@ public enum Api {
         this.maxVersion = maxVersion;
         this.request = request;
         this.response = response;
+    }
+
+    /** 답을 못 하는 대신 알려 주는 브로커들의 주소 */
+    private static Field nodeEndpoints(String versions) {
+        return array("NodeEndpoints", versions,
+                field("NodeId", INT32, versions),
+                field("Host", STRING, versions),
+                field("Port", UINT16, versions)).tagged(0);
+    }
+
+    private static Field leaderEndpoints() {
+        return array("LeaderEndpoints", "1+",
+                field("Name", STRING, "1+"),
+                field("Host", STRING, "1+"),
+                field("Port", UINT16, "1+"));
+    }
+
+    private static Field quorumResult() {
+        return array("Topics", "0+",
+                field("TopicName", STRING, "0+"),
+                array("Partitions", "0+",
+                        field("PartitionIndex", INT32, "0+"),
+                        field("ErrorCode", INT16, "0+"),
+                        field("LeaderId", INT32, "0+"),
+                        field("LeaderEpoch", INT32, "0+")));
+    }
+
+    /** 클라이언트에게 알리는 종류 */
+    public static List<Api> open() {
+        return Arrays.stream(values()).filter(api -> !api.internal()).toList();
+    }
+
+    public boolean internal() {
+        return INTERNAL.contains(this);
     }
 
     public int key() {

@@ -8,7 +8,6 @@ import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.Batches;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,23 +37,23 @@ class MessagesTest {
     @TempDir
     private Path data;
     private LogConfig config = LogConfig.DEFAULT;
+    private Node node;
     private Topics topics;
     private Broker broker;
 
     @BeforeEach
     void open() throws IOException {
-        MetadataLog metadata = MetadataLog.open(data);
-        topics = new Topics(1, 2, metadata, config);
-        broker = new Broker(new Broker.Config(1, "cluster", "localhost", 9092, true), topics, metadata,
-                GroupConfig.DEFAULT);
+        node = Nodes.start(data, 2, true, config, GroupConfig.DEFAULT);
+        topics = node.topics();
+        broker = node.broker();
         if (!topics.contains("t")) {
-            topics.create("t", 2);
+            node.createTopic("t", 2);
         }
     }
 
     @AfterEach
     void close() {
-        topics.close();
+        node.close();
     }
 
     private CompletableFuture<Struct> send(Api api, int version, Struct body) {
@@ -121,7 +120,7 @@ class MessagesTest {
     void 재시작_후에도_같은_메시지() throws IOException {
         ByteBuffer batch = Batches.of(1, "hello", "world");
         produce(0, batch);
-        topics.close();
+        node.close();
         open();
         ByteBuffer read = fetch(0, 1, 0).join().structs("Responses").getFirst().structs("Partitions").getFirst()
                 .records("Records");
@@ -133,9 +132,9 @@ class MessagesTest {
     void 대소문자만_다른_토픽은_폴더가_겹칠_때만_거절() {
         boolean shared = data.resolve("a").equals(data.resolve("A"));
         if (shared) {
-            assertThrows(Topic.Rejected.class, () -> topics.create("T", 1));
+            assertThrows(IllegalArgumentException.class, () -> node.createTopic("T", 1));
         } else {
-            topics.create("T", 1);
+            node.createTopic("T", 1);
         }
         assertEquals(shared ? List.of("t") : List.of("T", "t"), topics.all().stream().map(Topic::name).toList());
     }
@@ -152,7 +151,7 @@ class MessagesTest {
     @Test
     void 읽던_파일이_차면_최소_크기를_더_기다리지_않음() throws IOException {
         ByteBuffer batch = Batches.of(1, "hello");
-        topics.close();
+        node.close();
         config = new LogConfig(batch.capacity() * 2, 1000, -1, -1, 300_000, 4096);
         open();
         produce(0, batch);
@@ -168,7 +167,7 @@ class MessagesTest {
         Path marker = data.resolve(".kafka_cleanshutdown");
         assertFalse(Files.exists(marker));
         produce(1, Batches.of(1, "hello"));
-        topics.close();
+        node.close();
         assertTrue(Files.exists(marker));
         assertEquals(List.of("0", "2", "t 0 0", "t 1 1"),
                 Files.readAllLines(data.resolve("recovery-point-offset-checkpoint")));

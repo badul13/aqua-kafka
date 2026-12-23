@@ -1,4 +1,4 @@
-package aquakafka.broker;
+package aquakafka.cluster;
 
 import java.util.Set;
 
@@ -6,10 +6,10 @@ import java.util.Set;
 public final class TopicNames {
 
     /** KRaft 내부 로그 이름 - 생성 금지 */
-    static final String CLUSTER_METADATA = "__cluster_metadata";
+    public static final String CLUSTER_METADATA = "__cluster_metadata";
 
     /** 그룹과 커밋한 오프셋이 저장되는 곳 */
-    static final String CONSUMER_OFFSETS = "__consumer_offsets";
+    public static final String CONSUMER_OFFSETS = "__consumer_offsets";
 
     private static final Set<String> INTERNAL =
             Set.of(CONSUMER_OFFSETS, "__transaction_state", "__share_group_state");
@@ -39,7 +39,7 @@ public final class TopicNames {
         return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-';
     }
 
-    static boolean internal(String name) {
+    public static boolean internal(String name) {
         return INTERNAL.contains(name);
     }
 

@@ -23,6 +23,9 @@ Kafka 브로커를 Java로 직접 구현해 **클라이언트와 브로커가 �
 - 파티션을 다시 나누는 과정과 이유, 소비자마다 남은 메시지 수를 대시보드에 표시
 - Kafka 4.3.0 기준, 같은 요청을 양쪽에 보내 응답과 저장된 파일을 대조하며 진행
 - 스레드 구조는 Kafka 와 같은 접속 수락 · 통신 · 요청 처리 분리
+- 브로커 여러 대를 한 클러스터로 - 투표로 컨트롤러를 뽑고(KRaft), 죽으면 남은 과반수가 새로 뽑음
+- 토픽 목록과 브로커 상태는 Kafka 와 같은 형식의 `__cluster_metadata` 로그로 공유
+- 메시지 복제는 아직 - 파티션마다 사본 하나, 맡은 브로커가 꺼지면 돌아올 때까지 사용 불가
 - 새 그룹 방식(`group.protocol=consumer`)은 아직 - 기본값인 `classic` 만
 - 같은 키의 옛 메시지를 지우는 기능(compaction) 없음 - `__consumer_offsets` 는 계속 커짐
 
@@ -53,7 +56,15 @@ kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group bi
 
 같은 그룹으로 소비자를 하나 더 띄우면 파티션을 나눠 갖고, 하나를 끄면 남은 쪽이 이어받음
 
-옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
+브로커 세 대를 한 클러스터로 - 터미널 세 개에서 번호만 바꿔 하나씩, 두 대부터 동작:
+
+```bash
+./gradlew installDist
+build/install/aqua-kafka/bin/aqua-kafka --node-id 1 --log-dir data/1 --dashboard-port 8081 \
+  --controller-quorum-voters 1@localhost:9092,2@localhost:9093,3@localhost:9094
+```
+
+옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--controller-quorum-voters` `--cluster-id` `--broker-heartbeat-interval-ms` `--broker-session-timeout-ms` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
 
 ## 라이선스
 

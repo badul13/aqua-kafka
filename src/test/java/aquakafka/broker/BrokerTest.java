@@ -1,5 +1,6 @@
 package aquakafka.broker;
 
+import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
@@ -7,7 +8,6 @@ import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.LogConfig;
-import aquakafka.storage.MetadataLog;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,25 +35,24 @@ class BrokerTest {
 
     @TempDir
     private Path data;
-    private MetadataLog metadata;
+    private Node node;
     private Topics topics;
     private Broker broker;
 
     @BeforeEach
     void open() throws IOException {
-        metadata = MetadataLog.open(data);
-        topics = new Topics(1, 2, metadata, LogConfig.DEFAULT);
-        broker = broker(true);
+        open(true);
+    }
+
+    private void open(boolean autoCreate) throws IOException {
+        node = Nodes.start(data, 2, autoCreate, LogConfig.DEFAULT, GroupConfig.DEFAULT);
+        topics = node.topics();
+        broker = node.broker();
     }
 
     @AfterEach
     void close() {
-        topics.close();
-    }
-
-    private Broker broker(boolean autoCreate) {
-        return new Broker(new Broker.Config(1, "cluster", "localhost", 9092, autoCreate), topics, metadata,
-                GroupConfig.DEFAULT);
+        node.close();
     }
 
     private static Struct topic(String name, int partitions, int replicas) {
@@ -192,14 +191,20 @@ class BrokerTest {
         List<Struct> request = List.of(ask("auto", Uuids.ZERO));
         assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(),
                 metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
+        while (!topics.contains("auto")) {
+            Thread.onSpinWait();
+        }
         assertEquals(0, metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
     }
 
     @Test
-    void 자동_생성은_브로커와_요청이_모두_허용할_때만() {
-        metadata(broker(false), 12, true, List.of(ask("a", Uuids.ZERO)));
-        metadata(broker(true), 12, false, List.of(ask("b", Uuids.ZERO)));
-        assertEquals(List.of(), topics.all());
+    void 자동_생성은_브로커와_요청이_모두_허용할_때만() throws IOException {
+        metadata(broker, 12, false, List.of(ask("b", Uuids.ZERO)));
+        close();
+        open(false);
+        metadata(broker, 12, true, List.of(ask("a", Uuids.ZERO)));
+        create(false, topic("last", 1, 1));
+        assertEquals(List.of("last"), topics.all().stream().map(Topic::name).toList());
     }
 
     @Test

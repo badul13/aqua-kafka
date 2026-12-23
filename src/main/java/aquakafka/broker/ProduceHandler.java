@@ -1,5 +1,6 @@
 package aquakafka.broker;
 
+import aquakafka.cluster.TopicNames;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
@@ -94,6 +95,10 @@ final class ProduceHandler {
         }
         if (TopicNames.internal(topic.name()) && !header.clientId().equals(ADMIN_CLIENT)) {
             return failed(ErrorCode.INVALID_TOPIC_EXCEPTION);
+        }
+        ErrorCode refusal = partition.refusal(-1);
+        if (refusal != null) {
+            return failed(refusal);
         }
         try {
             PartitionLog.Appended appended = partition.log().append(batch, partition.leaderEpoch());

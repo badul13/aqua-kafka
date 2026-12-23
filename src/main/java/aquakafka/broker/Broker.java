@@ -2,6 +2,10 @@ package aquakafka.broker;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
+import aquakafka.cluster.ClusterImage;
+import aquakafka.cluster.Controller;
+import aquakafka.cluster.ControllerClient;
+import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupConfig;
 import aquakafka.group.GroupCoordinator;
 import aquakafka.group.GroupInfo;
@@ -10,19 +14,16 @@ import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
-import aquakafka.storage.MetadataLog;
+import aquakafka.raft.Quorum;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -42,32 +43,48 @@ public final class Broker implements AutoCloseable {
     private static final int CLUSTER_OPERATIONS = bits(5, 7, 8, 9, 10, 11, 12);
     private static final int GROUP_OPERATIONS = bits(3, 6, 8, 10, 11);
 
-    private static final int MAX_PARTITIONS_PER_REQUEST = 10_000;
+    /** 컨트롤러의 답을 기다리는 시간 (request.timeout.ms) */
+    private static final int CONTROLLER_TIMEOUT = 30_000;
     /** 한 요청으로 여러 멤버를 빼는 첫 버전 */
     private static final int LEAVE_MANY_VERSION = 3;
 
     private final Config config;
     private final Topics topics;
-    private final MetadataLog metadata;
+    private final Controller controller;
+    private final ControllerClient requests;
+    private final Lifecycle lifecycle;
+    private final ProducerIds producerIds;
+    /** 자동 생성을 부탁하고 아직 답을 못 받은 토픽 */
+    private final Set<String> creating = ConcurrentHashMap.newKeySet();
     private final ProduceHandler produce;
     private final FetchHandler fetch;
     private final ListOffsetsHandler listOffsets;
     private final GroupCoordinator groups;
     private final GroupHandler groupHandler;
 
-    /** 저장된 그룹까지 불러옴 */
-    public Broker(Config config, Topics topics, MetadataLog metadata, GroupConfig groupConfig) {
+    /** @param requests 컨트롤러에게 부탁할 때 쓰는 접속 */
+    Broker(Config config, Topics topics, Controller controller, ControllerClient requests, Lifecycle lifecycle,
+           GroupConfig groupConfig) {
         this.config = config;
         this.topics = topics;
-        this.metadata = metadata;
+        this.controller = controller;
+        this.requests = requests;
+        this.lifecycle = lifecycle;
+        producerIds = new ProducerIds(() -> requests.send(Api.ALLOCATE_PRODUCER_IDS, new Struct()
+                .set("BrokerId", config.nodeId()).set("BrokerEpoch", lifecycle.epoch()), CONTROLLER_TIMEOUT));
         produce = new ProduceHandler(topics);
         fetch = new FetchHandler(topics);
         listOffsets = new ListOffsetsHandler(topics);
         groups = new GroupCoordinator(groupConfig);
-        groupHandler = new GroupHandler(config, topics, groups);
-        topics.watch(topic -> {
+        groupHandler = new GroupHandler(topics, groups, this::create);
+    }
+
+    /** 컨트롤러가 정한 새 모습 - 맡게 된 그룹은 저장된 것까지 불러옴 */
+    void update(ClusterImage image) {
+        topics.update(image, topic -> {
             if (topic.name().equals(TopicNames.CONSUMER_OFFSETS)) {
-                groups.open(topic.partitions().stream().map(Topic.Partition::log).toList());
+                groups.open(topic.partitions().stream()
+                        .map(partition -> partition.leading() ? partition.log() : null).toList());
             }
         });
     }
@@ -85,7 +102,7 @@ public final class Broker implements AutoCloseable {
         return groups.groups();
     }
 
-    /** 그룹의 시간 재기를 멈춤 - 토픽은 연 쪽에서 닫음 */
+    /** 그룹의 시간 재기를 멈춤 - 메시지는 연 쪽에서 닫음 */
     @Override
     public void close() {
         groups.close();
@@ -95,10 +112,19 @@ public final class Broker implements AutoCloseable {
      * @param body       해석한 본문 - 모르는 버전의 ApiVersions 면 null
      * @param clientHost 요청을 보낸 주소 - "/127.0.0.1" 모양
      * @param reading    Fetch 가 읽으려는 자리를 받을 곳 - 새 메시지를 기다리기 전에 호출
-     * @return 새 메시지나 다른 멤버를 기다리는 요청만 나중에 끝남 - 처리 스레드를 붙잡지 않음
+     * @return 새 메시지, 다른 멤버, 컨트롤러를 기다리는 요청만 나중에 끝남 - 처리 스레드를 붙잡지 않음
      */
     public CompletableFuture<Struct> handle(RequestHeader header, Struct body, String clientHost,
                                             Consumer<List<ReadPosition>> reading) {
+        if (header.api().internal() || header.api() == Api.FETCH && Quorum.asksMetadata(body)) {
+            return controller.handle(header.api(), body);
+        }
+        // 클러스터에 참여하기 전에 온 요청은 참여한 뒤에
+        return lifecycle.ready().thenCompose(ready -> answer(header, body, clientHost, reading));
+    }
+
+    private CompletableFuture<Struct> answer(RequestHeader header, Struct body, String clientHost,
+                                             Consumer<List<ReadPosition>> reading) {
         int version = header.version();
         return switch (header.api()) {
             case PRODUCE -> completedFuture(produce.handle(header, body));
@@ -106,8 +132,8 @@ public final class Broker implements AutoCloseable {
             case LIST_OFFSETS -> completedFuture(listOffsets.handle(version, body));
             case METADATA -> completedFuture(metadata(version, body));
             case API_VERSIONS -> completedFuture(apiVersions(header, body));
-            case CREATE_TOPICS -> completedFuture(createTopics(body));
-            case INIT_PRODUCER_ID -> completedFuture(initProducerId(body));
+            case CREATE_TOPICS -> createTopics(header, body, clientHost);
+            case INIT_PRODUCER_ID -> initProducerId(body);
             case FIND_COORDINATOR -> completedFuture(groupHandler.findCoordinator(version, body));
             case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);
             case SYNC_GROUP -> groups.sync(version, body);
@@ -121,6 +147,9 @@ public final class Broker implements AutoCloseable {
                     .set("Groups", groups.list(body.strings("StatesFilter"), body.strings("TypesFilter"))));
             case DELETE_GROUPS -> completedFuture(new Struct()
                     .set("Results", groups.deleteGroups(body.strings("GroupsNames"))));
+            // 컨트롤러가 처리
+            case VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ENVELOPE, BROKER_REGISTRATION, BROKER_HEARTBEAT,
+                 ALLOCATE_PRODUCER_IDS -> throw new IllegalArgumentException(header.api().toString());
         };
     }
 
@@ -150,19 +179,44 @@ public final class Broker implements AutoCloseable {
     }
 
     /** 트랜잭션 없음 - 중복 방지용 번호만 발급 */
-    private Struct initProducerId(Struct body) {
+    private CompletableFuture<Struct> initProducerId(Struct body) {
         if (body.string("TransactionalId") != null) {
-            return new Struct().error(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED)
-                    .set("ProducerEpoch", (short) -1);
+            return completedFuture(noProducerId(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED));
         }
         if (body.int64("ProducerId") == -1 != (body.int16("ProducerEpoch") == -1)) {
-            return new Struct().error(ErrorCode.INVALID_REQUEST).set("ProducerEpoch", (short) -1);
+            return completedFuture(noProducerId(ErrorCode.INVALID_REQUEST));
         }
-        try {
-            return new Struct().error(ErrorCode.NONE).set("ProducerId", metadata.nextProducerId());
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        // 컨트롤러가 없으면 클라이언트가 다시 물음
+        return producerIds.next().handle((id, e) -> e != null ? noProducerId(ErrorCode.COORDINATOR_LOAD_IN_PROGRESS)
+                : new Struct().error(ErrorCode.NONE).set("ProducerId", id));
+    }
+
+    private static Struct noProducerId(ErrorCode error) {
+        return new Struct().error(error).set("ProducerEpoch", (short) -1);
+    }
+
+    /** 컨트롤러에게 그대로 전달 - 컨트롤러가 다른 브로커면 응답 직후 이 브로커에는 아직 안 보일 수 있음, Kafka 와 같음 */
+    private CompletableFuture<Struct> createTopics(RequestHeader header, Struct body, String clientHost) {
+        return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT).exceptionally(e -> new Struct()
+                .set("Topics", body.structs("Topics").stream().map(topic -> topic.only("Name")
+                        .error(ErrorCode.REQUEST_TIMED_OUT)
+                        .set("ErrorMessage", "The request timed out.")).toList()));
+    }
+
+    /**
+     * 요청받지 않은 토픽 만들기 - 결과를 기다리지 않고, 거절돼도 그대로 (AutoTopicCreationManager)
+     *
+     * @param name 만들 토픽 - __consumer_offsets 면 파티션 수는 그룹 설정대로
+     */
+    private void create(String name) {
+        if (!creating.add(name)) {
+            return;
         }
+        int partitions = name.equals(TopicNames.CONSUMER_OFFSETS) ? groups.config().offsetsPartitions() : -1;
+        createTopics(new RequestHeader(Api.CREATE_TOPICS, Api.CREATE_TOPICS.maxVersion(), 0, ""),
+                new Struct().set("ValidateOnly", false).set("Topics", List.of(new Struct().set("Name", name)
+                        .set("NumPartitions", partitions).set("ReplicationFactor", (short) -1))), "/127.0.0.1")
+                .whenComplete((result, e) -> creating.remove(name));
     }
 
     private Struct apiVersions(RequestHeader header, Struct body) {
@@ -175,7 +229,7 @@ public final class Broker implements AutoCloseable {
             return new Struct().error(ErrorCode.INVALID_REQUEST);
         }
         List<Struct> ranges = new ArrayList<>();
-        for (Api api : Api.values()) {
+        for (Api api : Api.open()) {
             ranges.add(range(api));
         }
         return new Struct().error(ErrorCode.NONE).set("ApiKeys", ranges);
@@ -209,11 +263,15 @@ public final class Broker implements AutoCloseable {
                 }
             }
         }
+        List<ClusterImage.Member> alive = topics.cluster().members().stream().filter(member -> !member.fenced())
+                .toList();
         Struct response = new Struct()
-                .set("Brokers", List.of(new Struct().set("NodeId", config.nodeId()).set("Host", config.host())
-                        .set("Port", config.port())))
+                .set("Brokers", alive.stream().map(member -> new Struct().set("NodeId", member.id())
+                        .set("Host", member.host()).set("Port", member.port())).toList())
                 .set("ClusterId", config.clusterId())
-                .set("ControllerId", config.nodeId())
+                // 컨트롤러에게는 브로커가 전달 - 켜진 아무 브로커나 (KRaftMetadataCache.getRandomAliveBrokerId)
+                .set("ControllerId", alive.isEmpty() ? -1
+                        : alive.get(ThreadLocalRandom.current().nextInt(alive.size())).id())
                 .set("Topics", found);
         if (body.bool("IncludeClusterAuthorizedOperations")) {
             response.set("ClusterAuthorizedOperations", CLUSTER_OPERATIONS);
@@ -278,131 +336,26 @@ public final class Broker implements AutoCloseable {
         if (TopicNames.problem(name) != null) {
             error = ErrorCode.INVALID_TOPIC_EXCEPTION;
         } else if (create) {
-            try {
-                topics.create(name, name.equals(TopicNames.CONSUMER_OFFSETS)
-                        ? groups.config().offsetsPartitions() : -1);
-            } catch (Topic.Rejected ignored) {
-                // 비슷한 이름과 겹침 - 응답은 그대로 (AutoTopicCreationManager)
-            }
+            create(name);
         }
         return new Struct().error(error).set("Name", name).set("IsInternal", TopicNames.internal(name));
     }
 
-    private static Struct describe(Topic topic) {
+    private Struct describe(Topic topic) {
+        ClusterImage cluster = topics.cluster();
         List<Struct> partitions = new ArrayList<>();
         for (Topic.Partition partition : topic.partitions()) {
-            partitions.add(new Struct().error(ErrorCode.NONE)
+            boolean led = cluster.alive(partition.leader());
+            partitions.add(new Struct().error(led ? ErrorCode.NONE : ErrorCode.LEADER_NOT_AVAILABLE)
                     .set("PartitionIndex", partition.index())
-                    .set("LeaderId", partition.leader())
+                    .set("LeaderId", led ? partition.leader() : ClusterImage.NO_LEADER)
                     .set("LeaderEpoch", partition.leaderEpoch())
                     .set("ReplicaNodes", partition.replicas())
-                    .set("IsrNodes", partition.isr()));
+                    .set("IsrNodes", partition.isr())
+                    .set("OfflineReplicas", partition.replicas().stream().filter(id -> !cluster.alive(id)).toList()));
         }
         return new Struct().error(ErrorCode.NONE).set("Name", topic.name()).set("TopicId", topic.id())
                 .set("IsInternal", TopicNames.internal(topic.name())).set("Partitions", partitions);
-    }
-
-    private Struct createTopics(Struct body) {
-        Map<String, Struct> requested = new LinkedHashMap<>();
-        Set<String> duplicates = new LinkedHashSet<>();
-        for (Struct topic : body.structs("Topics")) {
-            if (requested.put(topic.string("Name"), topic) != null) {
-                duplicates.add(topic.string("Name"));
-            }
-        }
-        duplicates.forEach(requested::remove);
-        boolean metadataLog = requested.remove(TopicNames.CLUSTER_METADATA) != null;
-        if (partitionCount(requested.values()) > MAX_PARTITIONS_PER_REQUEST) {
-            // 요청 전체 거절 - 문제없는 토픽도 함께
-            return new Struct().set("Topics", body.structs("Topics").stream()
-                    .map(topic -> failed(topic.string("Name"), ErrorCode.POLICY_VIOLATION,
-                            "Excessively large number of partitions per request.")).toList());
-        }
-        List<Struct> results = create(requested.values(), body.bool("ValidateOnly"));
-        duplicates.forEach(name -> results.add(failed(name, ErrorCode.INVALID_REQUEST, "Duplicate topic name.")));
-        if (metadataLog) {
-            results.add(failed(TopicNames.CLUSTER_METADATA, ErrorCode.INVALID_REQUEST,
-                    "Creation of internal topic " + TopicNames.CLUSTER_METADATA + " is prohibited."));
-        }
-        return new Struct().set("Topics", results);
-    }
-
-    private long partitionCount(Collection<Struct> requested) {
-        long total = 0;
-        for (Struct topic : requested) {
-            int assigned = topic.structs("Assignments").size();
-            int partitions = topic.int32("NumPartitions");
-            total += assigned > 0 ? assigned : partitions == -1 ? topics.defaultPartitions() : Math.max(0, partitions);
-        }
-        return total;
-    }
-
-    private List<Struct> create(Collection<Struct> requested, boolean validateOnly) {
-        List<Struct> results = new ArrayList<>();
-        // 이름 확인부터 추가까지 한 묶음 - 다른 처리 스레드의 같은 이름 생성 차단
-        synchronized (topics) {
-            List<Topic> planned = new ArrayList<>();
-            for (Struct topic : requested) {
-                try {
-                    Topic created = plan(topic);
-                    planned.add(created);
-                    results.add(created(created));
-                } catch (Topic.Rejected e) {
-                    results.add(failed(topic.string("Name"), e.error(), e.getMessage()));
-                }
-            }
-            if (!validateOnly) {
-                planned.forEach(topics::add);
-            }
-        }
-        return results;
-    }
-
-    private Topic plan(Struct request) {
-        String name = request.string("Name");
-        topics.checkName(name);
-        checkConfigs(request.structs("Configs"));
-        int partitions = request.int32("NumPartitions");
-        int replicas = request.int16("ReplicationFactor");
-        List<Struct> assignments = request.structs("Assignments");
-        if (assignments.isEmpty()) {
-            return topics.plan(name, partitions, replicas);
-        }
-        if (replicas != -1) {
-            throw new Topic.Rejected(ErrorCode.INVALID_REQUEST,
-                    "A manual partition assignment was specified, but replication factor was not set to -1.");
-        }
-        if (partitions != -1) {
-            throw new Topic.Rejected(ErrorCode.INVALID_REQUEST,
-                    "A manual partition assignment was specified, but numPartitions was not set to -1.");
-        }
-        List<Map.Entry<Integer, List<Integer>>> plan = new ArrayList<>();
-        assignments.forEach(a -> plan.add(Map.entry(a.int32("PartitionIndex"), a.int32s("BrokerIds"))));
-        return topics.plan(name, plan);
-    }
-
-    /** 지원하는 토픽 설정 없음 - 받아 놓고 무시하면 적용된 줄 알게 되므로 모르는 설정으로 거절 */
-    private static void checkConfigs(List<Struct> configs) {
-        List<String> nulls = configs.stream().filter(c -> c.string("Value") == null).map(c -> c.string("Name"))
-                .toList();
-        if (!nulls.isEmpty()) {
-            throw new Topic.Rejected(ErrorCode.INVALID_CONFIG,
-                    "Null value not supported for topic configs: " + String.join(",", nulls));
-        }
-        if (!configs.isEmpty()) {
-            throw new Topic.Rejected(ErrorCode.INVALID_CONFIG,
-                    "Unknown topic config name: " + configs.getFirst().string("Name"));
-        }
-    }
-
-    private static Struct created(Topic topic) {
-        return new Struct().set("Name", topic.name()).set("TopicId", topic.id()).error(ErrorCode.NONE)
-                .set("ErrorMessage", null).set("NumPartitions", topic.partitions().size())
-                .set("ReplicationFactor", (short) topic.partitions().getFirst().replicas().size());
-    }
-
-    private static Struct failed(String name, ErrorCode error, String message) {
-        return new Struct().set("Name", name).error(error).set("ErrorMessage", message);
     }
 
     private static int bits(int... positions) {

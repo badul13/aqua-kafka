@@ -1,5 +1,7 @@
 package aquakafka.broker;
 
+import aquakafka.cluster.ClusterImage;
+import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupCoordinator;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
@@ -10,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** 그룹 요청 중 토픽도 함께 봐야 하는 것 - 맡은 브로커 찾기와 오프셋 (KafkaApis) */
 final class GroupHandler {
@@ -27,53 +30,59 @@ final class GroupHandler {
     /** 그룹 전체의 오류를 따로 적는 첫 버전 */
     private static final int GROUP_ERROR_VERSION = 2;
 
-    private final Broker.Config config;
+    /** @param broker 맡은 브로커 - 오류면 null */
+    private record Located(ErrorCode error, ClusterImage.Member broker) {
+    }
+
     private final Topics topics;
     private final GroupCoordinator groups;
+    private final Consumer<String> create;
 
-    GroupHandler(Broker.Config config, Topics topics, GroupCoordinator groups) {
-        this.config = config;
+    /** @param create 없는 토픽을 만들어 달라고 부탁할 곳 */
+    GroupHandler(Topics topics, GroupCoordinator groups, Consumer<String> create) {
         this.topics = topics;
         this.groups = groups;
+        this.create = create;
     }
 
     Struct findCoordinator(int version, Struct body) {
         int type = body.int8("KeyType");
-        ErrorCode error = locate(type);
         if (version < MANY_KEYS_VERSION) {
-            return coordinator(error).set("ErrorMessage", message(error));
+            Located found = locate(type, body.string("Key"));
+            return coordinator(found).set("ErrorMessage", message(found.error));
         }
         boolean known = type >= GROUP_KEY && type <= SHARE_KEY;
-        return new Struct().set("Coordinators", body.strings("CoordinatorKeys").stream()
-                .map(key -> coordinator(error).set("Key", key).set("ErrorMessage", known ? "" : message(error)))
-                .toList());
+        return new Struct().set("Coordinators", body.strings("CoordinatorKeys").stream().map(key -> {
+            Located found = locate(type, key);
+            return coordinator(found).set("Key", key).set("ErrorMessage", known ? "" : message(found.error));
+        }).toList());
     }
 
-    /** 브로커가 한 대라 맡는 곳은 늘 여기 - __consumer_offsets 가 있어야 맡을 수 있음 */
-    private ErrorCode locate(int type) {
+    /** 그룹 이름으로 고른 __consumer_offsets 파티션의 리더 */
+    private Located locate(int type, String key) {
         if (type == TRANSACTION_KEY) {
             // 트랜잭션 없음 - 번호 발급(InitProducerId)과 같은 거절, 클라이언트가 계속 다시 묻지 않게
-            return ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED;
+            return new Located(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED, null);
         }
         if (type != GROUP_KEY) {
-            return ErrorCode.INVALID_REQUEST;
+            return new Located(ErrorCode.INVALID_REQUEST, null);
         }
-        if (topics.contains(TopicNames.CONSUMER_OFFSETS)) {
-            return ErrorCode.NONE;
-        }
-        try {
+        Topic offsets = topics.get(TopicNames.CONSUMER_OFFSETS);
+        if (offsets == null) {
             // 자동 생성을 껐어도 - 이번 응답은 "아직", 다시 물을 때부터 있음
-            topics.create(TopicNames.CONSUMER_OFFSETS, groups.config().offsetsPartitions());
-        } catch (Topic.Rejected ignored) {
-            // 그 사이에 다른 요청이 만듦, 또는 비슷한 이름과 겹침
+            create.accept(TopicNames.CONSUMER_OFFSETS);
+            return new Located(ErrorCode.COORDINATOR_NOT_AVAILABLE, null);
         }
-        return ErrorCode.COORDINATOR_NOT_AVAILABLE;
+        int partition = GroupCoordinator.partitionOf(key, offsets.partitions().size());
+        ClusterImage.Member leader = topics.cluster().member(offsets.partition(partition).leader());
+        return leader == null || leader.fenced() ? new Located(ErrorCode.COORDINATOR_NOT_AVAILABLE, null)
+                : new Located(ErrorCode.NONE, leader);
     }
 
-    private Struct coordinator(ErrorCode error) {
-        boolean found = error == ErrorCode.NONE;
-        return new Struct().error(error).set("NodeId", found ? config.nodeId() : -1)
-                .set("Host", found ? config.host() : "").set("Port", found ? config.port() : -1);
+    private static Struct coordinator(Located found) {
+        boolean ok = found.broker != null;
+        return new Struct().error(found.error).set("NodeId", ok ? found.broker.id() : -1)
+                .set("Host", ok ? found.broker.host() : "").set("Port", ok ? found.broker.port() : -1);
     }
 
     /** 문구까지 답하는 경우만 (Errors.message) */

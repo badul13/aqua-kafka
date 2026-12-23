@@ -1,5 +1,6 @@
 package aquakafka.broker;
 
+import aquakafka.cluster.ClusterImage;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.storage.PartitionLog;
 
@@ -11,21 +12,50 @@ import java.util.UUID;
 public record Topic(String name, UUID id, long createdAt, List<Partition> partitions) {
 
     /**
-     * @param replicas 사본을 가진 브로커 - 첫 번째가 선호 리더
-     * @param isr      리더를 따라잡은 사본
+     * @param assigned 컨트롤러가 정한 배치
+     * @param leading  이 브로커가 리더
+     * @param log      이 브로커에 사본이 없거나 열지 못했으면 null
      */
-    public record Partition(int index, int leader, int leaderEpoch, List<Integer> replicas, List<Integer> isr,
-                            PartitionLog log) {
+    public record Partition(ClusterImage.Partition assigned, boolean leading, PartitionLog log) {
+
+        public int index() {
+            return assigned.index();
+        }
+
+        /** 맡은 브로커가 없으면 -1 */
+        public int leader() {
+            return assigned.leader();
+        }
+
+        public int leaderEpoch() {
+            return assigned.leaderEpoch();
+        }
+
+        public List<Integer> replicas() {
+            return assigned.replicas();
+        }
+
+        public List<Integer> isr() {
+            return assigned.isr();
+        }
 
         /**
+         * 이 브로커가 쓰고 읽어도 되는지 (Partition.localLogWithEpochOrThrow)
+         *
          * @param known 클라이언트가 아는 리더 교체 횟수 - -1 이면 검사 안 함
          * @return 문제없으면 null
          */
-        ErrorCode checkEpoch(int known) {
-            if (known == -1 || known == leaderEpoch) {
+        ErrorCode refusal(int known) {
+            if (!leading) {
+                return ErrorCode.NOT_LEADER_OR_FOLLOWER;
+            }
+            if (log == null) {
+                return ErrorCode.KAFKA_STORAGE_ERROR;
+            }
+            if (known == -1 || known == leaderEpoch()) {
                 return null;
             }
-            return known < leaderEpoch ? ErrorCode.FENCED_LEADER_EPOCH : ErrorCode.UNKNOWN_LEADER_EPOCH;
+            return known < leaderEpoch() ? ErrorCode.FENCED_LEADER_EPOCH : ErrorCode.UNKNOWN_LEADER_EPOCH;
         }
     }
 
@@ -36,20 +66,5 @@ public record Topic(String name, UUID id, long createdAt, List<Partition> partit
 
     void logFailure(Partition partition, String work, IOException e) {
         System.err.printf("[aqua-kafka] %s-%d %s 실패: %s%n", name, partition.index(), work, e);
-    }
-
-    /** 이름·개수 거절 사유 - error 는 응답 코드, 메시지는 응답에 그대로 */
-    public static final class Rejected extends RuntimeException {
-
-        private final ErrorCode error;
-
-        Rejected(ErrorCode error, String message) {
-            super(message);
-            this.error = error;
-        }
-
-        ErrorCode error() {
-            return error;
-        }
     }
 }

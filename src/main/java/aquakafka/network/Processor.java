@@ -76,7 +76,7 @@ final class Processor implements Runnable {
     }
 
     Stream<ConnectionInfo> connections() {
-        return connections.values().stream().map(Connection::info);
+        return connections.values().stream().filter(connection -> !connection.fromBroker).map(Connection::info);
     }
 
     @Override
@@ -99,7 +99,6 @@ final class Processor implements Runnable {
     private void registerNewConnections() {
         for (Connection connection = newConnections.poll(); connection != null; connection = newConnections.poll()) {
             connections.put(connection.id, connection);
-            recorder.opened(connection.id, connection.remote);
             try {
                 connection.channel.register(selector, SelectionKey.OP_READ, connection);
             } catch (IOException e) {
@@ -164,6 +163,8 @@ final class Processor implements Runnable {
             connection.client = header.clientId();
             Struct body = header.unsupportedVersion() ? null
                     : Codec.read(header.api().request(), header.version(), in, Spans.NONE);
+            connection.fromBroker = header.api().internal() || header.api() == Api.FETCH && replicaId(body) >= 0;
+            announce(connection);
             if (header.api() == Api.API_VERSIONS && body != null && header.version() >= 3) {
                 connection.software = body.string("ClientSoftwareName") + " " + body.string("ClientSoftwareVersion");
             }
@@ -174,8 +175,22 @@ final class Processor implements Runnable {
             }
             return new Request(this, connection, header, body, frame, receivedAt, started);
         } catch (InvalidRequestException e) {
+            announce(connection);
             recorder.rejected(connection.id, receivedAt, frame, e.getMessage());
             throw e;
+        }
+    }
+
+    /** 읽어 가는 쪽이 브로커면 그 번호, 소비자면 -1 */
+    private static int replicaId(Struct fetch) {
+        Struct state = fetch.struct("ReplicaState");
+        return Math.max(fetch.int32("ReplicaId"), state == null ? -1 : state.int32("ReplicaId"));
+    }
+
+    private void announce(Connection connection) {
+        if (!connection.announced && !connection.fromBroker) {
+            connection.announced = true;
+            recorder.opened(connection.id, connection.remote);
         }
     }
 
@@ -192,6 +207,10 @@ final class Processor implements Runnable {
     private void close(Connection connection, String reason) {
         connections.remove(connection.id);
         SocketServer.closeQuietly(connection.channel);
-        recorder.closed(connection.id, reason);
+        if (!connection.fromBroker) {
+            // 아무것도 안 보내고 끊은 접속도 다녀간 것은 표시
+            announce(connection);
+            recorder.closed(connection.id, reason);
+        }
     }
 }

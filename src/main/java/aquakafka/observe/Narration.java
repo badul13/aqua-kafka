@@ -67,6 +67,9 @@ public record Narration(String question, String answer, String group, List<Strin
             case DESCRIBE_GROUPS -> GroupNarration.describe(response);
             case LIST_GROUPS -> GroupNarration.list(response);
             case DELETE_GROUPS -> GroupNarration.delete(response);
+            // 브로커끼리의 요청은 기록하지 않음
+            case VOTE, BEGIN_QUORUM_EPOCH, END_QUORUM_EPOCH, ENVELOPE, BROKER_REGISTRATION, BROKER_HEARTBEAT,
+                 ALLOCATE_PRODUCER_IDS -> throw new IllegalArgumentException(header.api().toString());
         };
     }
 

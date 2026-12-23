@@ -155,6 +155,20 @@ final class ProducerStates {
         return startOffset;
     }
 
+    /** offset 뒤의 것을 잊음 - 잘라 낸 메시지의 스냅샷도 삭제, 이어서 load 로 되살림 */
+    void forgetAfter(Path directory, long offset) throws IOException {
+        states.clear();
+        savedOffset = 0;
+        try (Stream<Path> files = Files.list(directory)) {
+            for (String name : files.map(file -> file.getFileName().toString())
+                    .filter(name -> name.endsWith(SNAPSHOT)).toList()) {
+                if (Segment.offsetOf(name) > offset) {
+                    delete(directory, Segment.offsetOf(name));
+                }
+            }
+        }
+    }
+
     static void delete(Path directory, long offset) throws IOException {
         Files.deleteIfExists(directory.resolve(Segment.fileName(offset, SNAPSHOT)));
     }

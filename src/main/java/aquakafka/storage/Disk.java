@@ -9,7 +9,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 
 /** 전원이 꺼져도 남게 쓰기 */
-final class Disk {
+public final class Disk {
 
     private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
 
@@ -33,7 +33,7 @@ final class Disk {
     }
 
     /** 쓰다가 꺼져도 옛 내용이나 새 내용 중 하나 */
-    static void replace(Path file, byte[] content) throws IOException {
+    public static void replace(Path file, byte[] content) throws IOException {
         Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
         try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {

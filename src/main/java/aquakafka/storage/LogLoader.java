@@ -16,16 +16,20 @@ final class LogLoader {
     private final LogConfig config;
     private final NavigableMap<Long, Segment> segments;
     private final ProducerStates producers;
+    private final LeaderEpochs epochs;
 
     /**
      * @param segments  읽은 파일을 담을 곳 - 실패해도 그때까지 연 파일은 담겨 있음
      * @param producers 프로듀서 순번을 되살릴 곳
+     * @param epochs    리더 교체 기록을 되살릴 곳
      */
-    LogLoader(Path directory, LogConfig config, NavigableMap<Long, Segment> segments, ProducerStates producers) {
+    LogLoader(Path directory, LogConfig config, NavigableMap<Long, Segment> segments, ProducerStates producers,
+              LeaderEpochs epochs) {
         this.directory = directory;
         this.config = config;
         this.segments = segments;
         this.producers = producers;
+        this.epochs = epochs;
     }
 
     /**
@@ -42,6 +46,7 @@ final class LogLoader {
         recover(recoveryPoint);
         long endOffset = segments.lastEntry().getValue().findEnd();
         restoreProducers(endOffset);
+        restoreEpochs(endOffset);
         return endOffset;
     }
 
@@ -102,7 +107,7 @@ final class LogLoader {
     }
 
     /** 스냅샷에서 시작해 그 뒤의 메시지까지 반영 (UnifiedLog.rebuildProducerState) */
-    private void restoreProducers(long endOffset) throws IOException {
+    void restoreProducers(long endOffset) throws IOException {
         long from = producers.load(directory, segments.keySet(), segments.firstKey(), endOffset,
                 System.currentTimeMillis());
         if (from < endOffset) {
@@ -111,6 +116,28 @@ final class LogLoader {
             }
         }
         producers.save(directory, endOffset);
+    }
+
+    /** 저장된 것이 없으면 배치마다 적힌 횟수로 */
+    private void restoreEpochs(long endOffset) throws IOException {
+        if (epochs.load()) {
+            epochs.truncateFromEnd(endOffset);
+            epochs.truncateFromStart(segments.firstKey());
+            return;
+        }
+        IOException[] failure = {null};
+        for (Segment segment : segments.values()) {
+            segment.headers(segment.baseOffset(), batch -> {
+                try {
+                    epochs.assign(batch.leaderEpoch(), batch.baseOffset());
+                } catch (IOException e) {
+                    failure[0] = e;
+                }
+            });
+        }
+        if (failure[0] != null) {
+            throw failure[0];
+        }
     }
 
     private void warn(String format, Object... args) {

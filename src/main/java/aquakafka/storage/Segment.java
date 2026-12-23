@@ -361,6 +361,44 @@ final class Segment implements AutoCloseable {
         return bytes.flip();
     }
 
+    /**
+     * offset 이 든 배치부터 끝까지 잘라 냄 - 배치 중간이면 그 배치의 처음부터
+     *
+     * @return 다음 메시지가 받을 오프셋
+     */
+    long truncate(long offset) throws IOException {
+        Found first = find(offset);
+        if (first != null) {
+            offsets.truncate(offset);
+            times.truncate(offset);
+            size = first.position;
+            log.truncate(size);
+            modifiedAt = System.currentTimeMillis();
+        }
+        if (size == 0) {
+            firstTimestamp = -1;
+        }
+        return refreshLatest();
+    }
+
+    /** 남은 메시지 중 가장 늦은 시각 - 마지막 색인 뒤는 직접 읽음 */
+    private long refreshLatest() throws IOException {
+        Latest newest = new Latest(times.last().key(), times.last().value());
+        long next = baseOffset;
+        int from = (int) offsets.last().value();
+        for (int position = from; position < size; ) {
+            RecordBatch batch = header(position);
+            if (batch.maxTimestamp() > newest.timestamp) {
+                newest = new Latest(batch.maxTimestamp(), batch.lastOffset());
+            }
+            next = batch.lastOffset() + 1;
+            position += batch.size();
+        }
+        sinceIndexed = size - from;
+        latest = newest;
+        return next;
+    }
+
     /** 디스크까지 */
     void force() throws IOException {
         log.force(true);
