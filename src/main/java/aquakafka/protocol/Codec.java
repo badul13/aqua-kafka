@@ -34,13 +34,13 @@ public final class Codec {
         writeStruct(schema.name(), schema.fields(), version, schema.flexible().contains(version), value, out);
     }
 
-    private static Struct readStruct(List<Field> fields, int version, boolean flexible, ByteBuffer in, Spans spans) {
+    private static Struct readStruct(List<Field<?>> fields, int version, boolean flexible, ByteBuffer in, Spans spans) {
         Struct struct = new Struct();
-        for (Field field : fields) {
-            if (field.tag() >= 0 || !field.versions().contains(version)) {
-                struct.set(field.name(), field.fallback());
+        for (Field<?> field : fields) {
+            if (field.tagged() || !field.versions().contains(version)) {
+                fallBack(struct, field);
             } else {
-                struct.set(field.name(), readField(field, version, flexible, in, spans));
+                read(struct, field, version, flexible, in, spans);
             }
         }
         if (flexible) {
@@ -49,7 +49,18 @@ public final class Codec {
         return struct;
     }
 
-    private static void readTags(List<Field> fields, int version, Struct struct, ByteBuffer in, Spans spans) {
+    private static <T> void fallBack(Struct struct, Field<T> field) {
+        struct.set(field.name(), field.fallback());
+    }
+
+    /** 읽은 값의 타입은 정의와 같음 - 이름과 타입을 함께 만들어서 (FieldName) */
+    @SuppressWarnings("unchecked")
+    private static <T> void read(Struct struct, Field<T> field, int version, boolean flexible, ByteBuffer in,
+                                 Spans spans) {
+        struct.set(field.name(), (T) readField(field, version, flexible, in, spans));
+    }
+
+    private static void readTags(List<Field<?>> fields, int version, Struct struct, ByteBuffer in, Spans spans) {
         int start = in.position();
         int span = spans.open("_tagged_fields", "tags", start);
         int count = Varints.readUnsigned(in);
@@ -60,27 +71,23 @@ public final class Codec {
             if (size > in.remaining()) {
                 throw new InvalidRequestException("tagged field " + tag + " larger than message");
             }
-            Field known = null;
-            for (Field field : fields) {
-                if (field.tag() == tag && field.versions().contains(version)) {
-                    known = field;
-                }
-            }
-            if (known != null) {
-                struct.set(known.name(), readField(known, version, true, in, spans));
-            } else {
-                // 모르는 태그 - 건너뜀, 새 버전 클라이언트가 보낸 추가 정보
-                int unknown = spans.open("tag " + tag, "bytes", in.position());
-                in.position(in.position() + size);
-                spans.close(unknown, in.position(), 0, size + " bytes");
-            }
+            fields.stream().filter(field -> field.tag() == tag && field.versions().contains(version)).findFirst()
+                    .ifPresentOrElse(known -> read(struct, known, version, true, in, spans),
+                            () -> skip(tag, size, in, spans));
         }
         spans.close(span, in.position(), prefix, count);
     }
 
-    private static Object readField(Field field, int version, boolean flexible, ByteBuffer in, Spans spans) {
+    /** 모르는 태그 - 새 버전 클라이언트가 보낸 추가 정보 */
+    private static void skip(int tag, int size, ByteBuffer in, Spans spans) {
+        int span = spans.open("tag " + tag, "bytes", in.position());
+        in.position(in.position() + size);
+        spans.close(span, in.position(), 0, size + " bytes");
+    }
+
+    private static Object readField(Field<?> field, int version, boolean flexible, ByteBuffer in, Spans spans) {
         int start = in.position();
-        int span = spans.open(field.name(), field.label(), start);
+        int span = spans.open(field.name().toString(), field.label(), start);
         Object value;
         int prefix = 0;
         if (field.type().measured()) {
@@ -124,7 +131,7 @@ public final class Codec {
         return slice(start, length, in);
     }
 
-    private static ByteBuffer readBytes(Field field, int length, ByteBuffer in, Spans spans) {
+    private static ByteBuffer readBytes(Field<?> field, int length, ByteBuffer in, Spans spans) {
         int start = in.position();
         ByteBuffer bytes = slice(start, length, in);
         spans.bytes(field.name(), in.position(start), start + length);
@@ -141,27 +148,28 @@ public final class Codec {
         return in.slice(start, length);
     }
 
-    private static List<?> readArray(Field field, int version, boolean flexible, int length, ByteBuffer in,
+    private static List<?> readArray(Field<?> field, int version, boolean flexible, int length, ByteBuffer in,
                                      Spans spans) {
         if (length > in.remaining()) {
             // 원소는 최소 1바이트 - 큰 길이로 메모리만 잡게 하는 요청 차단
             throw new InvalidRequestException("Tried to allocate a collection of size " + length
                     + ", but there are only " + in.remaining() + " bytes remaining.");
         }
+        Type element = field.name().element();
         List<Object> items = new ArrayList<>(length);
         for (int i = 0; i < length; i++) {
             int start = in.position();
-            int span = spans.openItem(i, field.element() != null ? field.element().label() : "struct", start);
+            int span = spans.openItem(i, element.label(), start);
             Object item;
             int prefix = 0;
-            if (field.element() == Type.STRING) {
+            if (element == Type.STRING) {
                 int size = readLength(Type.STRING, flexible, in);
                 prefix = in.position() - start;
                 item = size < 0 ? nullValue(field, version) : readString(size, in);
-            } else if (field.element() != null) {
-                item = readScalar(field.element(), in);
-            } else {
+            } else if (element == Type.STRUCT) {
                 item = readStruct(field.children(), version, flexible, in, spans);
+            } else {
+                item = readScalar(element, in);
             }
             items.add(item);
             spans.close(span, in.position(), prefix, item);
@@ -169,7 +177,8 @@ public final class Codec {
         return items;
     }
 
-    private static <T> T nullValue(Field field, int version) {
+    /** @return 정의가 허용한 null */
+    private static <T> T nullValue(Field<?> field, int version) {
         if (!field.nullable().contains(version)) {
             throw new InvalidRequestException("non-nullable field " + field.name() + " was serialized as null");
         }
@@ -189,16 +198,16 @@ public final class Codec {
         };
     }
 
-    private static void writeStruct(String owner, List<Field> fields, int version, boolean flexible, Struct value,
+    private static void writeStruct(String owner, List<Field<?>> fields, int version, boolean flexible, Struct value,
                                     ByteWriter out) {
         checkNames(owner, fields, value);
-        List<Field> tagged = new ArrayList<>();
-        for (Field field : fields) {
+        List<Field<?>> tagged = new ArrayList<>();
+        for (Field<?> field : fields) {
             if (!field.versions().contains(version)) {
                 continue; // 옛 버전에 없는 필드 - 조용히 생략 (ignorable)
             }
             Object item = value.has(field.name()) ? value.get(field.name()) : field.fallback();
-            if (field.tag() < 0) {
+            if (!field.tagged()) {
                 writeField(field, version, flexible, item, out);
             } else if (!Objects.equals(item, field.fallback())) {
                 tagged.add(field);
@@ -206,7 +215,7 @@ public final class Codec {
         }
         if (flexible) {
             out.unsignedVarint(tagged.size());
-            for (Field field : tagged) {
+            for (Field<?> field : tagged) {
                 ByteWriter content = new ByteWriter();
                 writeField(field, version, true, value.get(field.name()), content);
                 out.unsignedVarint(field.tag());
@@ -216,16 +225,16 @@ public final class Codec {
         }
     }
 
-    /** 필드 이름 오타 방지 - 정의에 없는 이름이면 예외 */
-    private static void checkNames(String owner, List<Field> fields, Struct value) {
-        for (String name : value.names()) {
-            if (fields.stream().noneMatch(field -> field.name().equals(name))) {
+    /** 다른 메시지의 필드를 넣었으면 예외 */
+    private static void checkNames(String owner, List<Field<?>> fields, Struct value) {
+        for (FieldName<?> name : value.names()) {
+            if (fields.stream().noneMatch(field -> field.name() == name)) {
                 throw new IllegalArgumentException(owner + " 에 없는 필드: " + name);
             }
         }
     }
 
-    private static void writeField(Field field, int version, boolean flexible, Object value, ByteWriter out) {
+    private static void writeField(Field<?> field, int version, boolean flexible, Object value, ByteWriter out) {
         boolean compact = flexible && !field.classic();
         if (value == null && !field.nullable().contains(version)) {
             throw new IllegalArgumentException(field.name() + " v" + version + " 은 null 불가");
@@ -239,7 +248,8 @@ public final class Codec {
                     out.bytes(bytes);
                 }
             }
-            case STRUCT -> writeStruct(field.name(), field.children(), version, flexible, (Struct) value, out);
+            case STRUCT -> writeStruct(field.name().toString(), field.children(), version, flexible, (Struct) value,
+                    out);
             case ARRAY -> {
                 List<?> items = (List<?>) value;
                 writeLength(field.type(), items == null ? -1 : items.size(), compact, out);
@@ -251,13 +261,12 @@ public final class Codec {
         }
     }
 
-    private static void writeItem(Field field, int version, boolean flexible, Object item, ByteWriter out) {
-        if (field.element() == null) {
-            writeStruct(field.name(), field.children(), version, flexible, (Struct) item, out);
-        } else if (field.element() == Type.STRING) {
-            writeString((String) item, flexible, out);
-        } else {
-            writeScalar(field.element(), item, out);
+    private static void writeItem(Field<?> field, int version, boolean flexible, Object item, ByteWriter out) {
+        switch (field.name().element()) {
+            case STRUCT -> writeStruct(field.name().toString(), field.children(), version, flexible, (Struct) item,
+                    out);
+            case STRING -> writeString((String) item, flexible, out);
+            default -> writeScalar(field.name().element(), item, out);
         }
     }
 

@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DataFolderTest {
 
@@ -56,12 +56,12 @@ class DataFolderTest {
         try (DataFolder folder = DataFolder.open(data, 1, null)) {
             assertEquals("old", folder.clusterId());
             assertEquals(new DataFolder.OldMetadata(List.of(new DataFolder.OldTopic("orders", id, 3, 123)), 2000),
-                    folder.old());
+                    folder.old().orElseThrow());
             folder.dropOld();
         }
         try (DataFolder folder = DataFolder.open(data, 1, null)) {
             assertEquals("old", folder.clusterId());
-            assertNull(folder.old());
+            assertTrue(folder.old().isEmpty());
         }
     }
 }

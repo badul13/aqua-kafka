@@ -7,6 +7,7 @@ import aquakafka.observe.DashboardServer;
 import aquakafka.observe.Recorder;
 
 import java.io.IOException;
+import java.util.Optional;
 
 public final class Main {
 
@@ -35,6 +36,7 @@ public final class Main {
               --cluster-id <이름>        클러스터 번호 (기본 --controller-quorum-voters 에서 만듦, 혼자면 무작위)
               --broker-heartbeat-interval-ms <시간>  브로커가 컨트롤러에게 살아 있다고 알리는 간격 (기본 2000)
               --broker-session-timeout-ms <시간>  소식이 끊긴 브로커를 제외할 때까지 (기본 9000)
+              --leader-imbalance-check-interval-seconds <초>  리더를 처음 배치대로 되돌리는 간격 (기본 300)
               --log-dir <폴더>           토픽과 메시지를 저장할 폴더 (기본 data)
               --log-segment-bytes <크기>  파일 하나의 최대 크기, 넘으면 새 파일로 (기본 1073741824)
               --log-roll-ms <시간>       크기가 안 차도 새 파일로 넘어가는 시간 (기본 604800000)
@@ -80,11 +82,10 @@ public final class Main {
         System.out.printf("[aqua-kafka] 브로커 %d · %s:%d · 클라이언트에게 알리는 주소 %s:%d%n", options.nodeId,
                 options.bind, sockets.port(), options.advertisedHost, sockets.port());
 
-        DashboardServer dashboard = options.dashboard ? openDashboard(options, node.broker(), sockets, recorder) : null;
+        Optional<DashboardServer> dashboard = options.dashboard
+                ? openDashboard(options, node.broker(), sockets, recorder) : Optional.empty();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            if (dashboard != null) {
-                dashboard.close();
-            }
+            dashboard.ifPresent(DashboardServer::close);
             node.leave();
             sockets.close();
             node.close();
@@ -109,18 +110,18 @@ public final class Main {
     }
 
     /** 실패해도 브로커는 유지 - 경고만 */
-    private static DashboardServer openDashboard(Options options, Broker broker, SocketServer sockets,
-                                                 Recorder recorder) {
+    private static Optional<DashboardServer> openDashboard(Options options, Broker broker, SocketServer sockets,
+                                                           Recorder recorder) {
         try {
             DashboardServer dashboard =
                     new DashboardServer(options.dashboardBind, options.dashboardPort, broker, sockets::connections,
                             recorder);
             System.out.printf("[aqua-kafka] 대시보드 http://%s:%d%n", options.dashboardBind, dashboard.port());
-            return dashboard;
+            return Optional.of(dashboard);
         } catch (IOException e) {
             System.err.printf("[aqua-kafka] 대시보드 포트 %d 열기 실패 (브로커는 계속 실행): %s%n",
                     options.dashboardPort, e.getMessage());
-            return null;
+            return Optional.empty();
         }
     }
 

@@ -6,15 +6,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.NavigableMap;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 파티션 하나의 메시지 - 배치를 마지막 파일 끝에 이어 붙이고, 차면 새 파일로 (UnifiedLog)
@@ -23,8 +17,6 @@ import java.util.concurrent.TimeUnit;
  */
 public final class PartitionLog implements AutoCloseable {
 
-    /** 지우기로 한 파일을 실제로 지울 때까지 - 읽던 요청이 끝날 시간 (file.delete.delay.ms) */
-    private static final long DELETE_DELAY_MILLIS = 60_000;
     private static final ByteBuffer EMPTY = ByteBuffer.allocate(0);
     /** 사본을 기다리지 않는 로그 - 저장하는 대로 보임 */
     private static final long EVERYTHING = Long.MAX_VALUE;
@@ -83,10 +75,9 @@ public final class PartitionLog implements AutoCloseable {
     private final ScheduledExecutorService background;
     private final ProducerStates producers = new ProducerStates();
     private final LeaderEpochs epochs;
-    /** 첫 오프셋 → 파일 - 첫 메시지 전에는 비어 있고 폴더도 없음 */
-    private final NavigableMap<Long, Segment> segments = new ConcurrentSkipListMap<>();
-    /** 이름만 바꾸고 아직 안 지운 파일 */
-    private final Set<Segment> retired = ConcurrentHashMap.newKeySet();
+    /** 첫 메시지 전에는 비어 있고 폴더도 없음 */
+    private final Segments segments = new Segments();
+    private final OldSegments old;
     private volatile long startOffset;
     private volatile End end = new End(0, 0, 0);
     /** 이 앞까지는 디스크에 있음 - 갑자기 꺼져도 다시 검사하지 않음 */
@@ -102,6 +93,7 @@ public final class PartitionLog implements AutoCloseable {
         this.config = config;
         this.background = background;
         epochs = new LeaderEpochs(directory);
+        old = new OldSegments(config, segments, background);
     }
 
     /**
@@ -128,8 +120,8 @@ public final class PartitionLog implements AutoCloseable {
     private void load(long trusted) throws IOException {
         long endOffset = loader().load(trusted);
         if (!segments.isEmpty()) {
-            Segment last = segments.lastEntry().getValue();
-            startOffset = segments.firstKey();
+            Segment last = segments.last();
+            startOffset = segments.firstOffset();
             end = new End(endOffset, last.baseOffset(), last.size());
             recoveryPoint = Math.min(trusted, endOffset);
         }
@@ -159,12 +151,15 @@ public final class PartitionLog implements AutoCloseable {
     /**
      * 리더에게서 받은 배치들을 그대로 - 오프셋과 리더 교체 횟수도 리더가 적은 대로 (appendAsFollower)
      *
-     * @param records 끝의 배치는 잘려 있을 수 있음 - 온전한 것까지만
+     * @param records     끝의 배치는 잘려 있을 수 있음 - 온전한 것까지만
+     * @param leaderEpoch 지금 따라가는 리더의 교체 횟수 - 읽는 사이에 바뀐 다음 리더의 배치는 제외
      * @throws BatchRejected 깨진 배치
      */
-    public void appendCopied(ByteBuffer records) throws IOException {
-        ByteBuffer in = records.duplicate();
-        for (RecordBatch batch = RecordBatch.next(in); batch != null; batch = RecordBatch.next(in)) {
+    public void appendCopied(ByteBuffer records, int leaderEpoch) throws IOException {
+        for (RecordBatch batch : RecordBatch.all(records.duplicate())) {
+            if (batch.leaderEpoch() > leaderEpoch) {
+                return;
+            }
             if (!batch.intact()) {
                 throw new BatchRejected(ErrorCode.CORRUPT_MESSAGE, "Record is corrupt");
             }
@@ -205,10 +200,11 @@ public final class PartitionLog implements AutoCloseable {
         // 나누기가 중복 검사보다 먼저 (UnifiedLog.append)
         Segment active = activeFor(batch);
         if (batch.hasProducerId()) {
-            ProducerStates.Stored duplicate = producers.duplicateOf(batch);
-            if (duplicate != null) {
-                return new Appended(duplicate.baseOffset(), duplicate.baseOffset() + batch.lastOffsetDelta() + 1,
-                        duplicate.maxTimestamp());
+            Optional<ProducerStates.Stored> duplicate = producers.duplicateOf(batch);
+            if (duplicate.isPresent()) {
+                long baseOffset = duplicate.get().baseOffset();
+                return new Appended(baseOffset, baseOffset + batch.lastOffsetDelta() + 1,
+                        duplicate.get().maxTimestamp());
             }
             producers.check(batch);
         }
@@ -222,16 +218,38 @@ public final class PartitionLog implements AutoCloseable {
         if (segments.isEmpty()) {
             return startAt(end.offset);
         }
-        Segment active = segments.lastEntry().getValue();
+        Segment active = segments.last();
         return active.full(batch, end.offset + batch.lastOffsetDelta(), config) ? roll(active) : active;
     }
 
     private Segment startAt(long offset) throws IOException {
         Segment first = Segment.create(directory, offset, config.indexIntervalBytes());
-        segments.put(offset, first);
+        segments.add(first);
         startOffset = offset;
         end = new End(offset, offset, 0);
+        epochs.save();
         return first;
+    }
+
+    /**
+     * 읽어 가는 쪽의 끝이 이 로그에 이어지는지 (Partition.readRecords)
+     *
+     * @param lastEpoch 그쪽 마지막 메시지의 리더 교체 횟수
+     * @return 갈라졌을 때만 - 같을 수도 있는 가장 가까운 끝, 모르는 횟수면 known() 이 false
+     */
+    public Optional<EpochEnd> divergence(int lastEpoch, long offset) {
+        EpochEnd own = endOf(lastEpoch);
+        return own.epoch == lastEpoch && own.offset >= offset ? Optional.empty() : Optional.of(own);
+    }
+
+    /**
+     * 리더와 어긋난 끝을 잘라 낼 자리 - 둘 다 아는 횟수의 끝 중 짧은 쪽 (getOffsetTruncationState)
+     *
+     * @param leader 리더의 divergence
+     */
+    public long commonEnd(EpochEnd leader) {
+        EpochEnd own = endOf(leader.epoch);
+        return Math.min(leader.offset, own.known() ? own.offset : end.offset);
     }
 
     /**
@@ -242,6 +260,8 @@ public final class PartitionLog implements AutoCloseable {
     public synchronized boolean truncateTo(long offset) throws IOException {
         checkOpen();
         if (offset >= end.offset || segments.isEmpty()) {
+            // 리더가 됐지만 아무것도 못 쓰고 물러난 횟수 - 남겨 두면 새 리더와 계속 어긋남
+            epochs.truncateFromEnd(end.offset);
             return false;
         }
         if (offset < startOffset) {
@@ -249,12 +269,8 @@ public final class PartitionLog implements AutoCloseable {
             return true;
         }
         truncations++;
-        NavigableMap<Long, Segment> dropped = segments.tailMap(offset, segments.firstKey() != offset);
-        for (Segment segment : dropped.values()) {
-            segment.destroy();
-        }
-        dropped.clear();
-        Segment last = segments.lastEntry().getValue();
+        segments.destroyFrom(offset);
+        Segment last = segments.last();
         long next = last.truncate(offset);
         end = new End(next, last.baseOffset(), last.size());
         recoveryPoint = Math.min(recoveryPoint, next);
@@ -269,14 +285,11 @@ public final class PartitionLog implements AutoCloseable {
     public synchronized void restartAt(long offset) throws IOException {
         checkOpen();
         truncations++;
-        for (Segment segment : segments.values()) {
-            segment.destroy();
-        }
-        segments.clear();
+        segments.destroyAll();
         recoveryPoint = Math.min(recoveryPoint, offset);
         lowerHighWatermark(offset);
-        startAt(offset);
         epochs.clear();
+        startAt(offset);
         producers.forgetAfter(directory, -1);
     }
 
@@ -285,7 +298,7 @@ public final class PartitionLog implements AutoCloseable {
         full.seal();
         producers.save(directory, end.offset);
         Segment next = Segment.create(directory, end.offset, config.indexIntervalBytes());
-        segments.put(next.baseOffset(), next);
+        segments.add(next);
         end = new End(end.offset, next.baseOffset(), 0);
         background.execute(() -> {
             try {
@@ -311,8 +324,7 @@ public final class PartitionLog implements AutoCloseable {
                 return;
             }
         }
-        Long from = segments.floorKey(recoveryPoint);
-        for (Segment segment : segments.headMap(offset, false).tailMap(from == null ? 0 : from, true).values()) {
+        for (Segment segment : segments.between(recoveryPoint, offset)) {
             segment.force();
         }
         Path snapshot = directory.resolve(Segment.fileName(offset, ProducerStates.SNAPSHOT));
@@ -336,69 +348,26 @@ public final class PartitionLog implements AutoCloseable {
         if (closed) {
             return 0;
         }
-        return delete(oversized()) + delete(expired(now));
+        return delete(old.oversized(end.offset, highWatermark()))
+                + delete(old.expired(end.offset, highWatermark(), now));
     }
 
-    private List<Segment> oversized() {
-        List<Segment> found = new ArrayList<>();
-        if (config.retentionBytes() >= 0) {
-            long left = segments.values().stream().mapToLong(Segment::size).sum();
-            for (Segment segment : written()) {
-                left -= segment.size();
-                if (left < config.retentionBytes()) {
-                    break;
-                }
-                found.add(segment);
-            }
-        }
-        return found;
-    }
-
-    private List<Segment> expired(long now) {
-        if (config.retentionMillis() < 0) {
-            return List.of();
-        }
-        return written().stream()
-                .takeWhile(segment -> now - segment.largestTimestamp() > config.retentionMillis()).toList();
-    }
-
-    /** 메시지가 있고 모두 소비자에게 보이는 파일 - 비는 것은 새로 넘어간 마지막 파일뿐 */
-    private List<Segment> written() {
-        long visible = highWatermark();
-        return segments.values().stream().filter(segment -> segment.size() > 0).takeWhile(segment -> {
-            Long next = segments.higherKey(segment.baseOffset());
-            return (next == null ? end.offset : next) <= visible;
-        }).toList();
-    }
-
-    private int delete(List<Segment> old) throws IOException {
-        if (old.isEmpty()) {
+    /** @param unwanted 오래된 것부터 */
+    private int delete(List<Segment> unwanted) throws IOException {
+        if (unwanted.isEmpty()) {
             return 0;
         }
-        if (old.size() == segments.size()) {
+        if (unwanted.size() == segments.count()) {
             // 다 지워도 다음 오프셋은 이어지게 빈 파일 하나
-            roll(old.getLast());
+            roll(unwanted.getLast());
         }
-        startOffset = segments.higherKey(old.getLast().baseOffset());
-        for (Segment segment : old) {
-            segments.remove(segment.baseOffset());
-            retired.add(segment);
-            background.schedule(() -> destroy(segment), DELETE_DELAY_MILLIS, TimeUnit.MILLISECONDS);
-            segment.retire();
+        startOffset = segments.endOf(unwanted.getLast()).orElseThrow();
+        for (Segment segment : unwanted) {
+            old.retire(segment);
             ProducerStates.delete(directory, segment.baseOffset());
         }
         epochs.truncateFromStart(startOffset);
-        return old.size();
-    }
-
-    private void destroy(Segment segment) {
-        if (retired.remove(segment)) {
-            try {
-                segment.destroy();
-            } catch (IOException e) {
-                warn("지운 파일 정리 실패 (다음 기동 때 다시 시도): %s", e);
-            }
-        }
+        return unwanted.size();
     }
 
     synchronized void removeExpiredProducers(long now) {
@@ -462,7 +431,7 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     /** 끝까지 - 소비자에게 아직 안 보이는 것도 */
-    public Slice read(long offset, int maxBytes, boolean atLeastOne) throws IOException {
+    public Optional<Slice> read(long offset, int maxBytes, boolean atLeastOne) throws IOException {
         return read(offset, maxBytes, atLeastOne, false);
     }
 
@@ -471,56 +440,48 @@ public final class PartitionLog implements AutoCloseable {
      *
      * @param atLeastOne  첫 배치가 상한보다 커도 온전히
      * @param visibleOnly 소비자에게 보이는 데까지만
-     * @return offset 이 범위 밖이면 null
+     * @return offset 이 범위 밖이거나 그 사이에 지워졌으면 없음
      */
-    public Slice read(long offset, int maxBytes, boolean atLeastOne, boolean visibleOnly) throws IOException {
+    public Optional<Slice> read(long offset, int maxBytes, boolean atLeastOne, boolean visibleOnly)
+            throws IOException {
         End end = this.end;
         long start = startOffset;
         if (offset < start || offset > end.offset) {
-            return null;
+            return Optional.empty();
         }
         long visible = visible(end);
-        End last = visibleOnly ? endAt(visible, end) : end;
-        if (last == null) {
-            return null;
+        Optional<End> last = visibleOnly ? endAt(visible, end) : Optional.of(end);
+        if (last.isEmpty()) {
+            return Optional.empty();
         }
-        if (offset >= last.offset) {
-            End from = endAt(offset, end);
-            return from == null ? null : new Slice(EMPTY, new Position(offset, from.segment, from.position), start,
-                    visible, end.offset);
+        if (offset >= last.get().offset) {
+            return endAt(offset, end).map(from -> new Slice(EMPTY,
+                    new Position(offset, from.segment, from.position), start, visible, end.offset));
         }
-        for (Map.Entry<Long, Segment> entry = segments.floorEntry(offset); entry != null;
-             entry = segments.higherEntry(entry.getKey())) {
-            Segment segment = entry.getValue();
-            Segment.Found first = segment.find(offset);
-            if (first == null) {
-                continue;
-            }
-            Position position = new Position(offset, segment.baseOffset(), first.position());
-            if (first.size() > maxBytes && !atLeastOne) {
-                return new Slice(EMPTY, position, start, visible, end.offset);
-            }
-            int limit = segment.baseOffset() == last.segment ? last.position : segment.size();
-            int size = Math.min(limit - first.position(), Math.max(maxBytes, first.size()));
-            return new Slice(segment.read(first.position(), size), position, start, visible, end.offset);
+        Optional<Segments.Place> first = segments.find(offset);
+        if (first.isEmpty()) {
+            return Optional.empty();
         }
-        // 확인한 사이에 지워진 파일
-        return null;
+        ByteBuffer records = read(first.get(), last.get(), maxBytes, atLeastOne);
+        return Optional.of(new Slice(records, new Position(offset, first.get().segment().baseOffset(),
+                first.get().position()), start, visible, end.offset));
     }
 
-    /** offset 앞까지만 있다고 볼 때의 끝 - 그 사이에 지워진 자리면 null */
-    private End endAt(long offset, End end) throws IOException {
-        if (offset >= end.offset) {
-            return end;
+    private static ByteBuffer read(Segments.Place first, End last, int maxBytes, boolean atLeastOne)
+            throws IOException {
+        if (first.size() > maxBytes && !atLeastOne) {
+            return EMPTY;
         }
-        for (Map.Entry<Long, Segment> entry = segments.floorEntry(offset); entry != null;
-             entry = segments.higherEntry(entry.getKey())) {
-            Segment.Found found = entry.getValue().find(offset);
-            if (found != null) {
-                return new End(offset, entry.getKey(), found.position());
-            }
-        }
-        return null;
+        Segment segment = first.segment();
+        int limit = segment.baseOffset() == last.segment ? last.position : segment.size();
+        return segment.read(first.position(),
+                Math.min(limit - first.position(), Math.max(maxBytes, first.size())));
+    }
+
+    /** offset 앞까지만 있다고 볼 때의 끝 - 그 사이에 지워졌으면 없음 */
+    private Optional<End> endAt(long offset, End end) throws IOException {
+        return offset >= end.offset ? Optional.of(end) : segments.find(offset)
+                .map(place -> new End(offset, place.segment().baseOffset(), place.position()));
     }
 
     /**
@@ -531,35 +492,24 @@ public final class PartitionLog implements AutoCloseable {
      */
     public long bytesAfter(Position position, boolean visibleOnly) throws IOException {
         End end = this.end;
-        End last = visibleOnly ? endAt(visible(end), end) : end;
-        if (last == null || end.offset < position.offset) {
+        Optional<End> last = visibleOnly ? endAt(visible(end), end) : Optional.of(end);
+        if (last.isEmpty() || end.offset < position.offset) {
             return -1;
         }
-        if (last.offset <= position.offset) {
+        if (last.get().offset <= position.offset) {
             return 0;
         }
-        return last.segment == position.segment ? last.position - position.bytes : -1;
+        return last.get().segment == position.segment ? last.get().position - position.bytes : -1;
     }
 
-    /** 시각이 timestamp 이상인 첫 메시지 - 없으면 null */
-    public TimestampOffset firstSince(long timestamp) throws IOException {
-        for (Segment segment : segments.values()) {
-            if (segment.largestTimestamp() >= timestamp) {
-                return segment.firstSince(timestamp);
-            }
-        }
-        return null;
+    /** 시각이 timestamp 이상인 첫 메시지 */
+    public Optional<TimestampOffset> firstSince(long timestamp) throws IOException {
+        return segments.firstSince(timestamp);
     }
 
-    /** 가장 늦은 시각의 메시지 - 비어 있으면 null */
-    public TimestampOffset latest() throws IOException {
-        Segment latest = null;
-        for (Segment segment : segments.values()) {
-            if (latest == null || segment.latest().timestamp() > latest.latest().timestamp()) {
-                latest = segment;
-            }
-        }
-        return latest == null ? null : latest.latestMessage();
+    /** 가장 늦은 시각의 메시지 */
+    public Optional<TimestampOffset> latest() throws IOException {
+        return segments.latest();
     }
 
     /** 디스크까지 내려 쓰고 닫기 */
@@ -571,7 +521,7 @@ public final class PartitionLog implements AutoCloseable {
         closed = true;
         try {
             if (!segments.isEmpty()) {
-                segments.lastEntry().getValue().seal();
+                segments.last().seal();
                 producers.save(directory, end.offset);
                 flush(end.offset);
             }
@@ -581,20 +531,8 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     private void closeFiles() throws IOException {
-        for (Segment segment : List.copyOf(retired)) {
-            destroy(segment);
-        }
-        IOException failure = null;
-        for (Segment segment : segments.values()) {
-            try {
-                segment.close();
-            } catch (IOException e) {
-                failure = e;
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        old.destroyRetired();
+        segments.close();
     }
 
     /** 토픽-파티션 */

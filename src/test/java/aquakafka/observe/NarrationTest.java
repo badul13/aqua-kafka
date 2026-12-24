@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class NarrationTest {
@@ -51,17 +52,17 @@ class NarrationTest {
     }
 
     private Narration create(boolean check, String... names) {
-        return tell(Api.CREATE_TOPICS, 7, new Struct().set("ValidateOnly", check)
-                .set("Topics", Stream.of(names).map(name -> new Struct().set("Name", name).set("NumPartitions", 2)
-                        .set("ReplicationFactor", (short) 1).set("Assignments", List.of())
-                        .set("Configs", List.of())).toList()));
+        return tell(Api.CREATE_TOPICS, 7, new Struct().set(VALIDATE_ONLY, check)
+                .set(TOPICS, Stream.of(names).map(name -> new Struct().set(NAME, name).set(NUM_PARTITIONS, 2)
+                        .set(REPLICATION_FACTOR, (short) 1).set(ASSIGNMENTS, List.of())
+                        .set(CONFIGS, List.of())).toList()));
     }
 
     private Narration find(int version, List<String> names) {
-        return tell(Api.METADATA, version, new Struct().set("AllowAutoTopicCreation", false)
-                .set("IncludeTopicAuthorizedOperations", false).set("IncludeClusterAuthorizedOperations", false)
-                .set("Topics", names == null ? null : names.stream()
-                        .map(name -> new Struct().set("Name", name).set("TopicId", Uuids.ZERO)).toList()));
+        return tell(Api.METADATA, version, new Struct().set(ALLOW_AUTO_TOPIC_CREATION, false)
+                .set(INCLUDE_TOPIC_AUTHORIZED_OPERATIONS, false).set(INCLUDE_CLUSTER_AUTHORIZED_OPERATIONS, false)
+                .set(TOPICS, names == null ? null : names.stream()
+                        .map(name -> new Struct().set(NAME, name).set(TOPIC_ID, Uuids.ZERO)).toList()));
     }
 
     @Test
@@ -95,7 +96,7 @@ class NarrationTest {
 
     private Narration find(String... groups) {
         return tell(Api.FIND_COORDINATOR, 4,
-                new Struct().set("KeyType", (byte) 0).set("CoordinatorKeys", List.of(groups)));
+                new Struct().set(KEY_TYPE, (byte) 0).set(COORDINATOR_KEYS, List.of(groups)));
     }
 
     /** 그룹을 저장할 토픽이 생길 때까지 */
@@ -103,11 +104,12 @@ class NarrationTest {
         while (!node.topics().contains("__consumer_offsets")) {
             Thread.sleep(5);
         }
+        Nodes.awaitGroups(node);
     }
 
     private static Struct member(String id, int generation) {
-        return new Struct().set("GroupId", "g").set("MemberId", id).set("GenerationId", generation)
-                .set("GroupInstanceId", null);
+        return new Struct().set(GROUP_ID, "g").set(MEMBER_ID, id).set(GENERATION_ID, generation)
+                .set(GROUP_INSTANCE_ID, null);
     }
 
     /** ConsumerProtocol 의 구독과 배정 - 토픽 a 하나, 배정이면 파티션 0 과 1 */
@@ -117,29 +119,29 @@ class NarrationTest {
     }
 
     private static Struct join(String memberId) {
-        return member(memberId, -1).set("SessionTimeoutMs", 60_000).set("RebalanceTimeoutMs", 60_000)
-                .set("ProtocolType", "consumer").set("Reason", null).set("Protocols", List.of(
-                        new Struct().set("Name", "range").set("Metadata", consumerProtocol(false))));
+        return member(memberId, -1).set(SESSION_TIMEOUT_MS, 60_000).set(REBALANCE_TIMEOUT_MS, 60_000)
+                .set(PROTOCOL_TYPE, "consumer").set(REASON, null).set(PROTOCOLS, List.of(
+                        new Struct().set(NAME, "range").set(PROTOCOL_METADATA, consumerProtocol(false))));
     }
 
     private static Struct sync(String memberId, int generation, List<Struct> assignments) {
-        return member(memberId, generation).set("ProtocolType", "consumer").set("ProtocolName", "range")
-                .set("Assignments", assignments);
+        return member(memberId, generation).set(PROTOCOL_TYPE, "consumer").set(PROTOCOL_NAME, "range")
+                .set(ASSIGNMENTS, assignments);
     }
 
     private static Struct commit(String memberId, int generation, String topic, int... partitions) {
-        return new Struct().set("GroupId", "g").set("GenerationIdOrMemberEpoch", generation).set("MemberId", memberId)
-                .set("GroupInstanceId", null).set("RetentionTimeMs", -1L)
-                .set("Topics", List.of(new Struct().set("Name", topic).set("TopicId", Uuids.ZERO).set("Partitions",
-                        IntStream.of(partitions).mapToObj(partition -> new Struct().set("PartitionIndex", partition)
-                                .set("CommittedOffset", 15L).set("CommittedLeaderEpoch", -1)
-                                .set("CommittedMetadata", "")).toList())));
+        return new Struct().set(GROUP_ID, "g").set(GENERATION_ID_OR_MEMBER_EPOCH, generation).set(MEMBER_ID, memberId)
+                .set(GROUP_INSTANCE_ID, null).set(RETENTION_TIME_MS, -1L)
+                .set(TOPICS, List.of(new Struct().set(NAME, topic).set(TOPIC_ID, Uuids.ZERO).set(PARTITIONS,
+                        IntStream.of(partitions).mapToObj(partition -> new Struct().set(PARTITION_INDEX, partition)
+                                .set(COMMITTED_OFFSET, 15L).set(COMMITTED_LEADER_EPOCH, -1)
+                                .set(COMMITTED_METADATA, "")).toList())));
     }
 
     private static Struct saved(String topic, Integer... partitions) {
-        return new Struct().set("RequireStable", false).set("Groups", List.of(new Struct().set("GroupId", "g")
-                .set("MemberId", null).set("MemberEpoch", -1).set("Topics", List.of(new Struct().set("Name", topic)
-                        .set("TopicId", Uuids.ZERO).set("PartitionIndexes", List.of(partitions))))));
+        return new Struct().set(REQUIRE_STABLE, false).set(GROUPS, List.of(new Struct().set(GROUP_ID, "g")
+                .set(MEMBER_ID, null).set(MEMBER_EPOCH, -1).set(TOPICS, List.of(new Struct().set(NAME, topic)
+                        .set(TOPIC_ID, Uuids.ZERO).set(PARTITION_INDEXES, List.of(partitions))))));
     }
 
     @Test
@@ -149,10 +151,10 @@ class NarrationTest {
         waitForCoordinator();
         assertEquals(told("그룹 담당 브로커 조회", "브로커 1"), find("g"));
         assertEquals(told("그룹 참가", "멤버 번호 발급"), tell(Api.JOIN_GROUP, 9, join("")));
-        String id = response.string("MemberId");
+        String id = response.string(MEMBER_ID);
         assertEquals(told("그룹 참가", "세대 1 · 리더로 참가"), tell(Api.JOIN_GROUP, 9, join(id)));
         assertEquals(told("나눈 파티션 전달", "파티션 0, 1 담당", "a"), tell(Api.SYNC_GROUP, 5, sync(id, 1, List.of(
-                new Struct().set("MemberId", id).set("Assignment", consumerProtocol(true))))));
+                new Struct().set(MEMBER_ID, id).set(ASSIGNMENT, consumerProtocol(true))))));
         assertEquals(told("맡을 파티션 조회", "파티션 0, 1 담당", "a"), tell(Api.SYNC_GROUP, 5, sync(id, 1, List.of())));
         assertEquals(told("그룹 연결 유지", "정상"), tell(Api.HEARTBEAT, 4, member(id, 1)));
         assertEquals(refused("그룹 연결 유지", "지난 세대"), tell(Api.HEARTBEAT, 4, member(id, 2)));
@@ -161,11 +163,11 @@ class NarrationTest {
         CompletableFuture<Struct> waiting = broker.handle(new RequestHeader(Api.JOIN_GROUP, 3, 1, ""), join(""),
                 "/127.0.0.1", positions -> { });
         assertEquals(told("그룹 연결 유지", "다시 나누는 중 · 재참가 필요"), tell(Api.HEARTBEAT, 4, member(id, 1)));
-        Struct leave = new Struct().set("GroupId", "g").set("Members", List.of(
-                new Struct().set("MemberId", id).set("GroupInstanceId", null).set("Reason", null)));
+        Struct leave = new Struct().set(GROUP_ID, "g").set(MEMBERS, List.of(
+                new Struct().set(MEMBER_ID, id).set(GROUP_INSTANCE_ID, null).set(REASON, null)));
         assertEquals(told("그룹 탈퇴", "완료"), tell(Api.LEAVE_GROUP, 5, leave));
         assertEquals(refused("그룹 탈퇴", "모르는 멤버"), tell(Api.LEAVE_GROUP, 5, leave));
-        assertEquals(waiting.join().string("MemberId"), waiting.join().string("Leader"));
+        assertEquals(waiting.join().string(MEMBER_ID), waiting.join().string(LEADER_MEMBER));
     }
 
     @Test
@@ -188,11 +190,11 @@ class NarrationTest {
         assertEquals(told("읽은 위치 조회", "저장한 위치 없음", "a"),
                 tell(Api.OFFSET_FETCH, 9, saved("a", 0)));
 
-        Struct describe = new Struct().set("Groups", List.of("g")).set("IncludeAuthorizedOperations", false);
+        Struct describe = new Struct().set(GROUP_IDS, List.of("g")).set(INCLUDE_AUTHORIZED_OPERATIONS, false);
         assertEquals(told("그룹 조회", "Empty · 멤버 0명"), tell(Api.DESCRIBE_GROUPS, 5, describe));
         assertEquals(new Narration("전체 그룹 조회", "그룹 1개", List.of(), false, false),
-                tell(Api.LIST_GROUPS, 5, new Struct().set("StatesFilter", List.of()).set("TypesFilter", List.of())));
-        Struct delete = new Struct().set("GroupsNames", List.of("g"));
+                tell(Api.LIST_GROUPS, 5, new Struct().set(STATES_FILTER, List.of()).set(TYPES_FILTER, List.of())));
+        Struct delete = new Struct().set(GROUPS_NAMES, List.of("g"));
         assertEquals(told("그룹 삭제", "완료"), tell(Api.DELETE_GROUPS, 2, delete));
         assertEquals(refused("그룹 삭제", "없는 그룹"), tell(Api.DELETE_GROUPS, 2, delete));
         // v6 전에는 없는 그룹도 오류 없이 답함
@@ -200,9 +202,27 @@ class NarrationTest {
         assertEquals(refused("그룹 조회", "없는 그룹"), tell(Api.DESCRIBE_GROUPS, 6, describe));
     }
 
+    private Narration epochs(int epoch, Integer... partitions) {
+        return tell(Api.OFFSET_FOR_LEADER_EPOCH, 4, new Struct().set(REPLICA_ID, -1)
+                .set(TOPICS, List.of(new Struct().set(TOPIC, "a").set(PARTITIONS, Stream.of(partitions)
+                        .map(partition -> new Struct().set(PARTITION, partition).set(CURRENT_LEADER_EPOCH, -1)
+                                .set(LEADER_EPOCH, epoch)).toList()))));
+    }
+
+    @Test
+    void 리더_교체_지점_조회() {
+        create(false, "a");
+        assertEquals(new Narration("리더 교체 지점 조회", "파티션 1 · 오프셋 0 앞까지 같음", List.of("a"), false, false),
+                epochs(0, 1));
+        assertEquals(new Narration("리더 교체 지점 조회", "파티션 1 · 기록 없음", List.of("a"), false, false),
+                epochs(3, 1));
+        assertEquals(new Narration("리더 교체 지점 조회", "파티션 2곳 중 1곳 실패", List.of("a"), false, true),
+                epochs(0, 1, 9));
+    }
+
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "18가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "19가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));

@@ -1,5 +1,7 @@
 package aquakafka.protocol;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import java.nio.ByteBuffer;
 
 /**
@@ -16,19 +18,19 @@ public record RequestHeader(Api api, int version, int correlationId, String clie
         }
         int key = in.getShort(in.position());
         int version = in.getShort(in.position() + 2);
-        Api api = Api.of(key);
-        if (api == null) {
-            throw new InvalidRequestException("Received request for api with key " + key + " (" + ApiNames.of(key)
-                    + ") and unsupported version " + version);
-        }
+        Api api = Api.of(key).orElseThrow(() -> unsupported(key, version));
         Struct header = Codec.read(Api.REQUEST_HEADER, api.requestHeaderVersion(version), in, spans);
         // ApiVersions 만 모르는 버전도 받음 - 지원 범위를 묻는 요청이라 클라이언트가 최신 버전부터 시도
         if (!api.supports(version) && api != Api.API_VERSIONS) {
-            throw new InvalidRequestException("Received request for api with key " + key + " (" + ApiNames.of(key)
-                    + ") and unsupported version " + version);
+            throw unsupported(key, version);
         }
-        String clientId = header.string("ClientId");
-        return new RequestHeader(api, version, header.int32("CorrelationId"), clientId == null ? "" : clientId);
+        String clientId = header.string(CLIENT_ID);
+        return new RequestHeader(api, version, header.int32(CORRELATION_ID), clientId == null ? "" : clientId);
+    }
+
+    private static InvalidRequestException unsupported(int key, int version) {
+        return new InvalidRequestException("Received request for api with key " + key + " (" + ApiNames.of(key)
+                + ") and unsupported version " + version);
     }
 
     /** 다른 브로커로 보낼 때 - 전체 길이 4바이트 + 머리 + 본문 */
@@ -36,8 +38,8 @@ public record RequestHeader(Api api, int version, int correlationId, String clie
         ByteWriter out = new ByteWriter();
         out.int32(0);
         Codec.write(Api.REQUEST_HEADER, api.requestHeaderVersion(version), new Struct()
-                .set("RequestApiKey", (short) api.key()).set("RequestApiVersion", (short) version)
-                .set("CorrelationId", correlationId).set("ClientId", clientId), out);
+                .set(REQUEST_API_KEY, (short) api.key()).set(REQUEST_API_VERSION, (short) version)
+                .set(CORRELATION_ID, correlationId).set(CLIENT_ID, clientId), out);
         Codec.write(api.request(), version, body, out);
         out.int32At(0, out.size() - 4);
         return out.toByteArray();
@@ -51,8 +53,8 @@ public record RequestHeader(Api api, int version, int correlationId, String clie
      */
     public Struct readResponse(ByteBuffer in) {
         Struct header = Codec.read(Api.RESPONSE_HEADER, api.responseHeaderVersion(version), in, Spans.NONE);
-        if (header.int32("CorrelationId") != correlationId) {
-            throw new InvalidRequestException("Correlation id for response (" + header.int32("CorrelationId")
+        if (header.int32(CORRELATION_ID) != correlationId) {
+            throw new InvalidRequestException("Correlation id for response (" + header.int32(CORRELATION_ID)
                     + ") does not match request (" + correlationId + ")");
         }
         return Codec.read(api.response(), version, in, Spans.NONE);
@@ -73,7 +75,7 @@ public record RequestHeader(Api api, int version, int correlationId, String clie
         ByteWriter out = new ByteWriter();
         out.int32(0);
         Codec.write(Api.RESPONSE_HEADER, api.responseHeaderVersion(version),
-                new Struct().set("CorrelationId", correlationId), out);
+                new Struct().set(CORRELATION_ID, correlationId), out);
         Codec.write(api.response(), responseVersion(), body, out);
         out.int32At(0, out.size() - 4);
         return out.toByteArray();

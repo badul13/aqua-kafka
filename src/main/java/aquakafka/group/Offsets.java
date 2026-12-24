@@ -1,5 +1,7 @@
 package aquakafka.group;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
@@ -7,6 +9,8 @@ import aquakafka.storage.KeyValue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** 그룹이 어디까지 읽었는지 - 커밋·조회·삭제·만료 (OffsetMetadataManager) */
@@ -22,8 +26,10 @@ final class Offsets {
 
     private static final Timers.Key EXPIRY = new Timers.Key(Timers.Kind.EXPIRY, "", "");
 
-    /** @param offset 메모가 너무 길면 null */
     private record Change(String topic, int partition, CommittedOffset offset) {
+    }
+
+    private record Place(String topic, int partition) {
     }
 
     private final GroupShard shard;
@@ -34,74 +40,66 @@ final class Offsets {
 
     /** @return 요청과 같은 모양의 토픽 목록 */
     List<Struct> commit(int version, Struct request) {
-        String groupId = request.string("GroupId");
-        Group group = shard.find(groupId);
-        Group created = null;
-        int generation = request.int32("GenerationIdOrMemberEpoch");
-        if (group == null) {
-            if (generation >= 0) {
-                return answer(request, version >= GROUP_NOT_FOUND_VERSION ? ErrorCode.GROUP_ID_NOT_FOUND
-                        : ErrorCode.ILLEGAL_GENERATION);
-            }
-            // 멤버 없이 오프셋만 저장하는 용도 - 파티션을 직접 고른 소비자
-            created = group = shard.findOrCreate(groupId);
+        String groupId = request.string(GROUP_ID);
+        boolean known = shard.find(groupId).isPresent();
+        int generation = request.int32(GENERATION_ID_OR_MEMBER_EPOCH);
+        if (!known && generation >= 0) {
+            return answer(request, version >= GROUP_NOT_FOUND_VERSION ? ErrorCode.GROUP_ID_NOT_FOUND
+                    : ErrorCode.ILLEGAL_GENERATION);
         }
-        String memberId = request.string("MemberId");
-        ErrorCode problem = checkCommit(group, generation, memberId, request.string("GroupInstanceId"));
-        if (problem != null) {
+        // 멤버 없이 오프셋만 저장하면 여기서 만듦 - 파티션을 직접 고른 소비자
+        Group group = shard.findOrCreate(groupId);
+        String memberId = request.string(MEMBER_ID);
+        ErrorCode problem = checkCommit(group, generation, memberId, request.string(GROUP_INSTANCE_ID));
+        if (problem != ErrorCode.NONE) {
             return answer(request, problem);
         }
-        Member member = group.member(memberId);
-        if (member != null) {
-            shard.membership.awaitHeartbeat(group, member);
-        }
+        group.member(memberId).ifPresent(member -> shard.membership.awaitHeartbeat(group, member));
         List<Change> changes = changes(request);
-        List<KeyValue> records = changes.stream().filter(change -> change.offset != null)
-                .map(change -> GroupRecords.offset(groupId, change.topic, change.partition, change.offset)).toList();
+        List<KeyValue> records = changes.stream().map(change ->
+                GroupRecords.offset(groupId, change.topic, change.partition, change.offset)).toList();
         ErrorCode saved = records.isEmpty() ? ErrorCode.NONE : shard.write(records);
         if (saved != ErrorCode.NONE) {
-            if (created != null) {
-                shard.remove(created);
+            if (!known) {
+                shard.remove(group);
             }
             return answer(request, saved);
         }
-        for (Change change : changes) {
-            if (change.offset != null) {
-                group.commit(change.topic, change.partition, change.offset);
-            }
-        }
+        changes.forEach(change -> group.commit(change.topic, change.partition, change.offset));
         return answer(request, ErrorCode.NONE);
     }
 
-    /** @return 문제없으면 null */
     private static ErrorCode checkCommit(Group group, int generation, String memberId, String instanceId) {
         if (generation < 0 && group.in(GroupState.EMPTY)) {
-            return null;
+            return ErrorCode.NONE;
         }
         if (generation < 0 && memberId.isEmpty() && instanceId == null) {
             return ErrorCode.UNKNOWN_MEMBER_ID;
         }
         ErrorCode problem = Membership.check(group, memberId, instanceId);
-        if (problem != null) {
+        if (problem != ErrorCode.NONE) {
             return problem;
         }
         if (generation != group.generation()) {
             return ErrorCode.ILLEGAL_GENERATION;
         }
-        return group.in(GroupState.COMPLETING_REBALANCE) ? ErrorCode.REBALANCE_IN_PROGRESS : null;
+        return group.in(GroupState.COMPLETING_REBALANCE) ? ErrorCode.REBALANCE_IN_PROGRESS : ErrorCode.NONE;
     }
 
+    /** 메모가 너무 긴 것은 제외 */
     private static List<Change> changes(Struct request) {
         long now = System.currentTimeMillis();
-        long retention = request.int64("RetentionTimeMs");
+        long retention = request.int64(RETENTION_TIME_MS);
         List<Change> changes = new ArrayList<>();
-        for (Struct topic : request.structs("Topics")) {
-            for (Struct partition : topic.structs("Partitions")) {
-                String metadata = partition.string("CommittedMetadata");
-                changes.add(new Change(topic.string("Name"), partition.int32("PartitionIndex"),
-                        tooLong(metadata) ? null : new CommittedOffset(partition.int64("CommittedOffset"),
-                                partition.int32("CommittedLeaderEpoch"), metadata == null ? "" : metadata, now,
-                                retention == NONE ? NONE : now + retention, topic.uuid("TopicId"))));
+        for (Struct topic : request.structs(TOPICS)) {
+            for (Struct partition : topic.structs(PARTITIONS)) {
+                String metadata = partition.string(COMMITTED_METADATA);
+                if (!tooLong(metadata)) {
+                    changes.add(new Change(topic.string(NAME), partition.int32(PARTITION_INDEX),
+                            new CommittedOffset(partition.int64(COMMITTED_OFFSET),
+                                    partition.int32(COMMITTED_LEADER_EPOCH), metadata == null ? "" : metadata, now,
+                                    retention == NONE ? NONE : now + retention, topic.uuid(TOPIC_ID))));
+                }
             }
         }
         return changes;
@@ -113,37 +111,35 @@ final class Offsets {
 
     /** @param error 요청 전체의 결과 - 메모가 너무 긴 파티션은 성공한 요청에서도 따로 거절 */
     static List<Struct> answer(Struct request, ErrorCode error) {
-        return request.structs("Topics").stream().map(topic -> new Struct()
-                .set("Name", topic.string("Name")).set("TopicId", topic.uuid("TopicId"))
-                .set("Partitions", topic.structs("Partitions").stream()
-                        .map(partition -> new Struct().set("PartitionIndex", partition.int32("PartitionIndex"))
-                                .error(error == ErrorCode.NONE && tooLong(partition.string("CommittedMetadata"))
+        return request.structs(TOPICS).stream().map(topic -> new Struct()
+                .set(NAME, topic.string(NAME)).set(TOPIC_ID, topic.uuid(TOPIC_ID))
+                .set(PARTITIONS, topic.structs(PARTITIONS).stream()
+                        .map(partition -> new Struct().set(PARTITION_INDEX, partition.int32(PARTITION_INDEX))
+                                .error(error == ErrorCode.NONE && tooLong(partition.string(COMMITTED_METADATA))
                                         ? ErrorCode.OFFSET_METADATA_TOO_LARGE : error))
                         .toList())).toList();
     }
 
     /** @param topics null 이면 커밋한 것 전부 */
     List<Struct> fetch(String groupId, List<Struct> topics) {
-        Group group = shard.find(groupId);
+        Optional<Group> group = shard.find(groupId);
         List<Struct> results = new ArrayList<>();
         if (topics == null) {
-            if (group != null) {
-                group.offsets().forEach((topic, partitions) -> results.add(new Struct().set("Name", topic)
-                        .set("Partitions", partitions.entrySet().stream()
-                                .map(entry -> found(entry.getKey(), entry.getValue())).toList())));
-            }
+            group.map(Group::offsets).orElse(Map.of()).forEach((topic, partitions) -> results.add(new Struct()
+                    .set(NAME, topic).set(PARTITIONS, partitions.entrySet().stream()
+                            .map(entry -> found(entry.getKey(), entry.getValue())).toList())));
             return results;
         }
         for (Struct topic : topics) {
-            String name = topic.string("Name");
-            UUID id = topic.has("TopicId") ? topic.uuid("TopicId") : Uuids.ZERO;
+            String name = topic.string(NAME);
+            UUID id = topic.has(TOPIC_ID) ? topic.uuid(TOPIC_ID) : Uuids.ZERO;
             List<Struct> partitions = new ArrayList<>();
-            for (int partition : topic.int32s("PartitionIndexes")) {
-                CommittedOffset offset = group == null ? null : group.offset(name, partition);
-                partitions.add(offset == null || recreated(offset.topicId(), id) ? unknown(partition)
-                        : found(partition, offset));
+            for (int partition : topic.int32s(PARTITION_INDEXES)) {
+                partitions.add(group.flatMap(one -> one.offset(name, partition))
+                        .filter(offset -> !recreated(offset.topicId(), id))
+                        .map(offset -> found(partition, offset)).orElseGet(() -> unknown(partition)));
             }
-            results.add(topic.only("Name", "TopicId").set("Partitions", partitions));
+            results.add(topic.only(NAME, TOPIC_ID).set(PARTITIONS, partitions));
         }
         return results;
     }
@@ -154,15 +150,15 @@ final class Offsets {
     }
 
     private static Struct found(int partition, CommittedOffset offset) {
-        return new Struct().error(ErrorCode.NONE).set("PartitionIndex", partition)
-                .set("CommittedOffset", offset.offset()).set("CommittedLeaderEpoch", offset.leaderEpoch())
-                .set("Metadata", offset.metadata());
+        return new Struct().error(ErrorCode.NONE).set(PARTITION_INDEX, partition)
+                .set(COMMITTED_OFFSET, offset.offset()).set(COMMITTED_LEADER_EPOCH, offset.leaderEpoch())
+                .set(OFFSET_METADATA, offset.metadata());
     }
 
     /** 커밋한 적 없는 파티션 */
     static Struct unknown(int partition) {
-        return new Struct().error(ErrorCode.NONE).set("PartitionIndex", partition).set("CommittedOffset", NONE)
-                .set("CommittedLeaderEpoch", -1).set("Metadata", "");
+        return new Struct().error(ErrorCode.NONE).set(PARTITION_INDEX, partition).set(COMMITTED_OFFSET, NONE)
+                .set(COMMITTED_LEADER_EPOCH, -1).set(OFFSET_METADATA, "");
     }
 
     /**
@@ -170,47 +166,48 @@ final class Offsets {
      * @return 그룹 전체가 거절되면 ErrorCode 만
      */
     Struct delete(String groupId, List<Struct> topics) {
-        Group group = shard.find(groupId);
-        if (group == null) {
-            return new Struct().error(ErrorCode.GROUP_ID_NOT_FOUND);
-        }
+        return shard.find(groupId).map(group -> delete(group, topics))
+                .orElseGet(() -> new Struct().error(ErrorCode.GROUP_ID_NOT_FOUND));
+    }
+
+    private Struct delete(Group group, List<Struct> topics) {
         if (!group.in(GroupState.EMPTY) && !group.consumes()) {
             // 소비자가 아니면 어느 토픽을 쓰는지 알 수 없음
             return new Struct().error(ErrorCode.NON_EMPTY_GROUP);
         }
         List<Struct> results = new ArrayList<>();
-        List<Change> removed = new ArrayList<>();
+        List<Place> removed = new ArrayList<>();
         for (Struct topic : topics) {
-            String name = topic.string("Name");
+            String name = topic.string(NAME);
             boolean reading = group.subscribes(name);
             List<Struct> partitions = new ArrayList<>();
-            for (Struct partition : topic.structs("Partitions")) {
-                int index = partition.int32("PartitionIndex");
-                partitions.add(new Struct().set("PartitionIndex", index)
+            for (Struct partition : topic.structs(PARTITIONS)) {
+                int index = partition.int32(PARTITION_INDEX);
+                partitions.add(new Struct().set(PARTITION_INDEX, index)
                         .error(reading ? ErrorCode.GROUP_SUBSCRIBED_TO_TOPIC : ErrorCode.NONE));
-                if (!reading && group.offset(name, index) != null) {
-                    removed.add(new Change(name, index, null));
+                if (!reading && group.offset(name, index).isPresent()) {
+                    removed.add(new Place(name, index));
                 }
             }
-            results.add(new Struct().set("Name", name).set("Partitions", partitions));
+            results.add(new Struct().set(NAME, name).set(PARTITIONS, partitions));
         }
         ErrorCode saved = forget(group, removed, false);
         return saved != ErrorCode.NONE ? new Struct().error(saved)
-                : new Struct().error(ErrorCode.NONE).set("Topics", results);
+                : new Struct().error(ErrorCode.NONE).set(TOPICS, results);
     }
 
     /** 그룹과 오프셋 전부 삭제 - 멤버가 있으면 거절 */
     ErrorCode deleteGroup(String groupId) {
-        Group group = shard.find(groupId);
-        if (group == null) {
-            return ErrorCode.GROUP_ID_NOT_FOUND;
-        }
+        return shard.find(groupId).map(this::deleteGroup).orElse(ErrorCode.GROUP_ID_NOT_FOUND);
+    }
+
+    private ErrorCode deleteGroup(Group group) {
         if (!group.in(GroupState.EMPTY)) {
             return ErrorCode.NON_EMPTY_GROUP;
         }
-        List<Change> all = new ArrayList<>();
+        List<Place> all = new ArrayList<>();
         group.offsets().forEach((topic, partitions) ->
-                partitions.keySet().forEach(partition -> all.add(new Change(topic, partition, null))));
+                partitions.keySet().forEach(partition -> all.add(new Place(topic, partition))));
         return forget(group, all, true);
     }
 
@@ -224,18 +221,18 @@ final class Offsets {
     }
 
     private void expire(Group group, long now) {
-        List<Change> expired = new ArrayList<>();
+        List<Place> expired = new ArrayList<>();
         int[] left = {0};
         group.offsets().forEach((topic, partitions) -> partitions.forEach((partition, offset) -> {
             if (expired(group, topic, offset, now)) {
-                expired.add(new Change(topic, partition, null));
+                expired.add(new Place(topic, partition));
             } else {
                 left[0]++;
             }
         }));
         boolean unused = left[0] == 0 && group.in(GroupState.EMPTY);
         while (unused || !expired.isEmpty()) {
-            List<Change> part = expired.subList(0, Math.min(expired.size(), MAX_REMOVALS));
+            List<Place> part = expired.subList(0, Math.min(expired.size(), MAX_REMOVALS));
             boolean last = part.size() == expired.size();
             if (forget(group, part, unused && last) != ErrorCode.NONE || last) {
                 return;
@@ -260,15 +257,15 @@ final class Offsets {
     }
 
     /** @param whole 그룹까지 삭제 */
-    private ErrorCode forget(Group group, List<Change> removed, boolean whole) {
+    private ErrorCode forget(Group group, List<Place> removed, boolean whole) {
         List<KeyValue> records = new ArrayList<>();
-        removed.forEach(change -> records.add(GroupRecords.offsetRemoved(group.id, change.topic, change.partition)));
+        removed.forEach(place -> records.add(GroupRecords.offsetRemoved(group.id, place.topic, place.partition)));
         if (whole) {
             records.add(GroupRecords.groupRemoved(group.id));
         }
         ErrorCode saved = records.isEmpty() ? ErrorCode.NONE : shard.write(records);
         if (saved == ErrorCode.NONE) {
-            removed.forEach(change -> group.forget(change.topic, change.partition));
+            removed.forEach(place -> group.forget(place.topic, place.partition));
             if (whole) {
                 shard.remove(group);
             }

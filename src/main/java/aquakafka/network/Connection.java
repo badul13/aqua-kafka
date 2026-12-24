@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.util.Arrays;
+import java.util.Optional;
 
 /** 접속 하나 - 요청은 길이 4바이트 + 내용, 통신 스레드 하나가 전담 */
 final class Connection {
@@ -55,22 +56,22 @@ final class Connection {
         return new ConnectionInfo(id, remote, openedAt, client, software, member, requests, reads.all());
     }
 
-    /** 요청 하나가 다 모이면 길이 4바이트 포함 전체, 아직이면 null */
-    byte[] read() throws IOException {
+    /** 요청 하나가 다 모였을 때만 - 길이 4바이트 포함 전체 */
+    Optional<byte[]> read() throws IOException {
         if (frameSize == UNKNOWN) {
             if (!fill(4)) {
-                return null;
+                return Optional.empty();
             }
             frameSize = 4 + checkSize(ByteBuffer.wrap(frame).getInt());
         }
         if (!fill(frameSize)) {
-            return null;
+            return Optional.empty();
         }
         byte[] complete = Arrays.copyOf(frame, frameSize);
         frame = new byte[4];
         filled = 0;
         frameSize = UNKNOWN;
-        return complete;
+        return Optional.of(complete);
     }
 
     private static int checkSize(int size) {

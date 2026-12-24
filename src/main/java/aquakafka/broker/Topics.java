@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -50,8 +51,8 @@ public final class Topics {
     void update(ClusterImage next, Consumer<Topic> changed) {
         replicas.update(next);
         for (ClusterImage.TopicInfo topic : next.topics()) {
-            if (cluster.topic(topic.id()) != topic) {
-                Topic updated = open(topic, byId.get(topic.id()));
+            if (cluster.topic(topic.id()).filter(known -> known == topic).isEmpty()) {
+                Topic updated = open(topic);
                 changed.accept(updated);
                 byId.put(topic.id(), updated);
                 byName.put(topic.name(), updated);
@@ -61,35 +62,35 @@ public final class Topics {
         replicas.follow();
     }
 
-    /** @param before 지금까지의 모습 - 처음이면 null */
-    private Topic open(ClusterImage.TopicInfo topic, Topic before) {
+    /** 이미 가진 사본은 그대로 이어서 */
+    private Topic open(ClusterImage.TopicInfo topic) {
         // 오래된 그룹 기록도 나중 기록이 없으면 지금 상태 - 크기나 시간으로 지우면 안 됨
         LogConfig own = topic.name().equals(TopicNames.CONSUMER_OFFSETS) ? config.keepingAll(OFFSETS_SEGMENT_BYTES)
                 : config;
         List<Topic.Partition> partitions = new ArrayList<>(topic.partitions().size());
         for (ClusterImage.Partition assigned : topic.partitions()) {
-            Topic.Partition known = before == null ? null : before.partition(assigned.index());
-            Replica replica = known == null ? null : known.replica();
-            if (replica != null) {
-                replica.assign(assigned);
-            } else if (assigned.replicas().contains(nodeId)) {
+            Optional<Replica> replica = get(topic.id()).flatMap(before -> before.partition(assigned.index()))
+                    .flatMap(Topic.Partition::stored);
+            replica.ifPresent(known -> known.assign(assigned));
+            if (replica.isEmpty() && assigned.replicas().contains(nodeId)) {
                 replica = open(topic, assigned, own);
             }
-            partitions.add(new Topic.Partition(assigned, assigned.leader() == nodeId, replica));
+            partitions.add(new Topic.Partition(topic.name(), assigned, assigned.leader() == nodeId, replica));
         }
         return new Topic(topic.name(), topic.id(), topic.createdAt(), List.copyOf(partitions));
     }
 
-    /** @return 못 열면 null - 그 파티션만 사용 불가 */
-    private Replica open(ClusterImage.TopicInfo topic, ClusterImage.Partition assigned, LogConfig config) {
+    /** @return 못 열면 없음 - 그 파티션만 사용 불가 */
+    private Optional<Replica> open(ClusterImage.TopicInfo topic, ClusterImage.Partition assigned,
+                                   LogConfig config) {
         try {
             PartitionLog log = logs.open(topic.name(), assigned.index(), config);
             logs.add(log);
-            return replicas.add(topic, assigned, log);
+            return Optional.of(replicas.add(topic, assigned, log));
         } catch (IOException | RuntimeException e) {
             System.err.printf("[aqua-kafka] %s-%d 열기 실패 - 이 파티션은 사용 불가: %s%n", topic.name(),
                     assigned.index(), e);
-            return null;
+            return Optional.empty();
         }
     }
 
@@ -107,22 +108,20 @@ public final class Topics {
         return byName.containsKey(name);
     }
 
-    Topic get(String name) {
-        return byName.get(name);
+    Optional<Topic> get(String name) {
+        return Optional.ofNullable(byName.get(name));
     }
 
-    Topic get(UUID id) {
-        return byId.get(id);
+    Optional<Topic> get(UUID id) {
+        return Optional.ofNullable(byId.get(id));
     }
 
     /** 요청이 가리키는 토픽 - 번호가 있으면 번호로, 없으면 이름으로 */
-    Topic find(UUID id, String name) {
+    Optional<Topic> find(UUID id, String name) {
         return id.equals(Uuids.ZERO) ? get(name) : get(id);
     }
 
-    /** 모르는 번호면 null */
-    public String nameOf(UUID id) {
-        Topic topic = get(id);
-        return topic == null ? null : topic.name();
+    public Optional<String> nameOf(UUID id) {
+        return get(id).map(Topic::name);
     }
 }

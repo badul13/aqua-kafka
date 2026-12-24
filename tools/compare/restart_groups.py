@@ -92,5 +92,7 @@ def resumed(s, _):
     describe(s, '줄어든 그룹', stayed('crowd'))
 
 
+for port in (REAL, OURS):
+    groups.loaded(port)
 groups.compare([(resumed, 0)], {})
 finish()

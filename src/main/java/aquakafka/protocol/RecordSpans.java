@@ -1,10 +1,7 @@
 package aquakafka.protocol;
 
 import static aquakafka.protocol.Field.field;
-import static aquakafka.protocol.Type.INT16;
-import static aquakafka.protocol.Type.INT32;
-import static aquakafka.protocol.Type.INT64;
-import static aquakafka.protocol.Type.INT8;
+import static aquakafka.protocol.FieldNames.*;
 
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
@@ -16,19 +13,19 @@ import java.util.HexFormat;
 final class RecordSpans {
 
     private static final Schema HEADER = Schema.of("RecordBatch", "none",
-            field("BaseOffset", INT64, "0+"),
-            field("BatchLength", INT32, "0+"),
-            field("PartitionLeaderEpoch", INT32, "0+"),
-            field("Magic", INT8, "0+"),
-            field("Crc", INT32, "0+"),
-            field("Attributes", INT16, "0+"),
-            field("LastOffsetDelta", INT32, "0+"),
-            field("BaseTimestamp", INT64, "0+"),
-            field("MaxTimestamp", INT64, "0+"),
-            field("ProducerId", INT64, "0+"),
-            field("ProducerEpoch", INT16, "0+"),
-            field("BaseSequence", INT32, "0+"),
-            field("RecordCount", INT32, "0+"));
+            field(BASE_OFFSET, "0+"),
+            field(BATCH_LENGTH, "0+"),
+            field(PARTITION_LEADER_EPOCH, "0+"),
+            field(MAGIC, "0+"),
+            field(CRC, "0+"),
+            field(ATTRIBUTES, "0+"),
+            field(LAST_OFFSET_DELTA, "0+"),
+            field(BASE_TIMESTAMP, "0+"),
+            field(MAX_TIMESTAMP, "0+"),
+            field(PRODUCER_ID, "0+"),
+            field(PRODUCER_EPOCH, "0+"),
+            field(BASE_SEQUENCE, "0+"),
+            field(RECORD_COUNT, "0+"));
 
     private RecordSpans() {
     }
@@ -57,7 +54,7 @@ final class RecordSpans {
 
     private static void readBatch(ByteBuffer in, Spans spans) {
         Struct header = Codec.read(HEADER, 0, in, spans);
-        if ((header.int16("Attributes") & BatchFormat.COMPRESSION_MASK) != 0) {
+        if ((header.int16(ATTRIBUTES) & BatchFormat.COMPRESSION_MASK) != 0) {
             int span = spans.open("CompressedRecords", "bytes", in.position());
             spans.close(span, in.limit(), 0, in.remaining() + " bytes");
             return;
@@ -102,19 +99,13 @@ final class RecordSpans {
         if (length > in.remaining()) {
             throw new BufferUnderflowException();
         }
-        byte[] bytes = null;
-        if (length >= 0) {
-            bytes = new byte[length];
-            in.get(bytes);
-        }
-        spans.close(span, in.position(), prefix, text(bytes));
+        byte[] bytes = new byte[Math.max(0, length)];
+        in.get(bytes);
+        spans.close(span, in.position(), prefix, length < 0 ? null : text(bytes));
     }
 
     /** 글자로 읽히지 않으면 16진수 */
     private static String text(byte[] bytes) {
-        if (bytes == null) {
-            return null;
-        }
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             if (text.chars().noneMatch(c -> Character.isISOControl(c) && !Character.isWhitespace(c))) {

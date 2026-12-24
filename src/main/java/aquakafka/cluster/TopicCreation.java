@@ -1,5 +1,7 @@
 package aquakafka.cluster;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
@@ -41,17 +43,17 @@ final class TopicCreation {
     Plan plan(Struct request) {
         Map<String, Struct> requested = new LinkedHashMap<>();
         Set<String> duplicates = new LinkedHashSet<>();
-        for (Struct topic : request.structs("Topics")) {
-            if (requested.put(topic.string("Name"), topic) != null) {
-                duplicates.add(topic.string("Name"));
+        for (Struct topic : request.structs(TOPICS)) {
+            if (requested.put(topic.string(NAME), topic) != null) {
+                duplicates.add(topic.string(NAME));
             }
         }
         duplicates.forEach(requested::remove);
         boolean metadataLog = requested.remove(TopicNames.CLUSTER_METADATA) != null;
         if (partitionCount(requested.values()) > MAX_PARTITIONS_PER_REQUEST) {
             // 요청 전체 거절 - 문제없는 토픽도 함께
-            return new Plan(new Struct().set("Topics", request.structs("Topics").stream()
-                    .map(topic -> failed(topic.string("Name"), ErrorCode.POLICY_VIOLATION,
+            return new Plan(new Struct().set(TOPICS, request.structs(TOPICS).stream()
+                    .map(topic -> failed(topic.string(NAME), ErrorCode.POLICY_VIOLATION,
                             "Excessively large number of partitions per request.")).toList()), List.of());
         }
         List<KeyValue> records = new ArrayList<>();
@@ -70,14 +72,14 @@ final class TopicCreation {
             results.add(failed(TopicNames.CLUSTER_METADATA, ErrorCode.INVALID_REQUEST,
                     "Creation of internal topic " + TopicNames.CLUSTER_METADATA + " is prohibited."));
         }
-        return new Plan(new Struct().set("Topics", results), request.bool("ValidateOnly") ? List.of() : records);
+        return new Plan(new Struct().set(TOPICS, results), request.bool(VALIDATE_ONLY) ? List.of() : records);
     }
 
     private long partitionCount(Collection<Struct> requested) {
         long total = 0;
         for (Struct topic : requested) {
-            int assigned = topic.structs("Assignments").size();
-            int partitions = topic.int32("NumPartitions");
+            int assigned = topic.structs(ASSIGNMENTS).size();
+            int partitions = topic.int32(NUM_PARTITIONS);
             total += assigned > 0 ? assigned : partitions == -1 ? defaultPartitions : Math.max(0, partitions);
         }
         return total;
@@ -85,10 +87,10 @@ final class TopicCreation {
 
     private ClusterImage.TopicInfo plan(String name, Struct request) {
         checkName(name);
-        checkConfigs(request.structs("Configs"));
-        int partitions = request.int32("NumPartitions");
-        int replicas = request.int16("ReplicationFactor");
-        List<Struct> assignments = request.structs("Assignments");
+        checkConfigs(request.structs(CONFIGS));
+        int partitions = request.int32(NUM_PARTITIONS);
+        int replicas = request.int16(REPLICATION_FACTOR);
+        List<Struct> assignments = request.structs(ASSIGNMENTS);
         if (assignments.isEmpty()) {
             return build(name, place(partitions, replicas));
         }
@@ -105,7 +107,7 @@ final class TopicCreation {
 
     private void checkName(String name) {
         // 이미 있음이 가장 우선 - 이름 검사 결과를 덮어씀
-        if (image.topic(name) != null) {
+        if (image.topic(name).isPresent()) {
             throw new Rejected(ErrorCode.TOPIC_ALREADY_EXISTS, "Topic '" + name + "' already exists.");
         }
         String unified = TopicNames.unified(name);
@@ -121,15 +123,14 @@ final class TopicCreation {
                         "Topic '" + name + "' shares its folder with existing topic: " + other);
             }
         }
-        String problem = TopicNames.problem(name);
-        if (problem != null) {
+        TopicNames.problem(name).ifPresent(problem -> {
             throw new Rejected(ErrorCode.INVALID_TOPIC_EXCEPTION, problem);
-        }
+        });
     }
 
     /** 지원하는 토픽 설정 없음 - 받아 놓고 무시하면 적용된 줄 알게 되므로 모르는 설정으로 거절 */
     private static void checkConfigs(List<Struct> configs) {
-        List<String> nulls = configs.stream().filter(c -> c.string("Value") == null).map(c -> c.string("Name"))
+        List<String> nulls = configs.stream().filter(c -> c.string(VALUE) == null).map(c -> c.string(NAME))
                 .toList();
         if (!nulls.isEmpty()) {
             throw new Rejected(ErrorCode.INVALID_CONFIG,
@@ -137,7 +138,7 @@ final class TopicCreation {
         }
         if (!configs.isEmpty()) {
             throw new Rejected(ErrorCode.INVALID_CONFIG,
-                    "Unknown topic config name: " + configs.getFirst().string("Name"));
+                    "Unknown topic config name: " + configs.getFirst().string(NAME));
         }
     }
 
@@ -165,8 +166,8 @@ final class TopicCreation {
         Map<Integer, List<Integer>> placed = new TreeMap<>();
         OptionalInt replicas = OptionalInt.empty();
         for (Struct assignment : assignments) {
-            List<Integer> brokers = assignment.int32s("BrokerIds");
-            int partition = assignment.int32("PartitionIndex");
+            List<Integer> brokers = assignment.int32s(BROKER_IDS);
+            int partition = assignment.int32(PARTITION_INDEX);
             if (placed.put(partition, brokers) != null) {
                 throw new Rejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
                         "Found multiple manual partition assignments for partition " + partition);
@@ -189,7 +190,7 @@ final class TopicCreation {
         }
         Set<Integer> seen = new HashSet<>();
         for (int broker : brokers.stream().sorted().toList()) {
-            if (image.member(broker) == null) {
+            if (image.member(broker).isEmpty()) {
                 throw assignment("includes broker " + broker + ", but no such broker is registered.");
             }
             if (!seen.add(broker)) {
@@ -211,7 +212,8 @@ final class TopicCreation {
         List<ClusterImage.Partition> partitions = new ArrayList<>();
         for (List<Integer> replicas : placed) {
             int index = partitions.size();
-            List<Integer> isr = replicas.stream().filter(id -> image.member(id).active()).toList();
+            List<Integer> isr = replicas.stream()
+                    .filter(id -> image.member(id).filter(ClusterImage.Member::active).isPresent()).toList();
             if (isr.isEmpty()) {
                 throw new Rejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT, "All brokers specified in the manual partition"
                         + " assignment for partition " + index + " are fenced or in controlled shutdown.");
@@ -222,12 +224,12 @@ final class TopicCreation {
     }
 
     private static Struct created(ClusterImage.TopicInfo topic) {
-        return new Struct().set("Name", topic.name()).set("TopicId", topic.id()).error(ErrorCode.NONE)
-                .set("ErrorMessage", null).set("NumPartitions", topic.partitions().size())
-                .set("ReplicationFactor", (short) topic.partitions().getFirst().replicas().size());
+        return new Struct().set(NAME, topic.name()).set(TOPIC_ID, topic.id()).error(ErrorCode.NONE)
+                .set(ERROR_MESSAGE, null).set(NUM_PARTITIONS, topic.partitions().size())
+                .set(REPLICATION_FACTOR, (short) topic.partitions().getFirst().replicas().size());
     }
 
     private static Struct failed(String name, ErrorCode error, String message) {
-        return new Struct().set("Name", name).error(error).set("ErrorMessage", message);
+        return new Struct().set(NAME, name).error(error).set(ERROR_MESSAGE, message);
     }
 }

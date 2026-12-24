@@ -29,7 +29,7 @@ public class Spans {
         }
 
         @Override
-        void bytes(String field, ByteBuffer in, int end) {
+        void bytes(FieldName<?> field, ByteBuffer in, int end) {
         }
     };
 
@@ -81,7 +81,7 @@ public class Spans {
     }
 
     /** 그룹 요청의 bytes 안쪽까지 - 읽히지 않으면 그대로, 위치는 어디로든 옮겨짐 */
-    void bytes(String field, ByteBuffer in, int end) {
+    void bytes(FieldName<?> field, ByteBuffer in, int end) {
         ConsumerProtocol.read(field, in, end, this);
     }
 

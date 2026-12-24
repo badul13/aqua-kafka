@@ -1,5 +1,6 @@
 package aquakafka.group;
 
+import static aquakafka.protocol.FieldNames.*;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 import aquakafka.protocol.ErrorCode;
@@ -10,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -37,12 +39,12 @@ final class Membership {
                            String type, List<Member.Protocol> protocols, int rebalanceTimeout, int sessionTimeout) {
 
         static Joining of(int version, String clientId, String clientHost, Struct request) {
-            List<Member.Protocol> protocols = request.structs("Protocols").stream()
-                    .map(one -> new Member.Protocol(one.string("Name"), one.bytes("Metadata"))).toList();
-            int session = request.int32("SessionTimeoutMs");
-            return new Joining(version, clientId, clientHost, request.string("MemberId"),
-                    request.string("GroupInstanceId"), request.string("ProtocolType"), protocols,
-                    version == 0 ? session : request.int32("RebalanceTimeoutMs"), session);
+            List<Member.Protocol> protocols = request.structs(PROTOCOLS).stream()
+                    .map(one -> new Member.Protocol(one.string(NAME), one.bytes(PROTOCOL_METADATA))).toList();
+            int session = request.int32(SESSION_TIMEOUT_MS);
+            return new Joining(version, clientId, clientHost, request.string(MEMBER_ID),
+                    request.string(GROUP_INSTANCE_ID), request.string(PROTOCOL_TYPE), protocols,
+                    version == 0 ? session : request.int32(REBALANCE_TIMEOUT_MS), session);
         }
 
         boolean first() {
@@ -71,19 +73,14 @@ final class Membership {
     /** @return 다른 멤버가 모일 때까지 나중에 끝날 수 있음 */
     CompletableFuture<Struct> join(int version, String clientId, String clientHost, Struct request) {
         Joining joining = Joining.of(version, clientId, clientHost, request);
-        String groupId = request.string("GroupId");
-        Group group = shard.find(groupId);
-        if (group == null) {
-            if (!joining.first()) {
-                return refuse(joining.memberId, ErrorCode.UNKNOWN_MEMBER_ID);
-            }
-            group = shard.findOrCreate(groupId);
-            ErrorCode saved = save(group, Map.of());
-            if (saved != ErrorCode.NONE) {
-                shard.remove(group);
-                return refuse(NO_MEMBER, saved);
+        String groupId = request.string(GROUP_ID);
+        if (shard.find(groupId).isEmpty()) {
+            ErrorCode problem = joining.first() ? create(groupId) : ErrorCode.UNKNOWN_MEMBER_ID;
+            if (problem != ErrorCode.NONE) {
+                return refuse(joining.memberId, problem);
             }
         }
+        Group group = shard.findOrCreate(groupId);
         if (!hasRoom(group, joining.memberId)) {
             group.remove(joining.memberId);
             return refuse(NO_MEMBER, ErrorCode.GROUP_MAX_SIZE_REACHED);
@@ -94,8 +91,17 @@ final class Membership {
         return joining.first() ? enter(group, joining) : comeBack(group, joining);
     }
 
+    private ErrorCode create(String groupId) {
+        Group group = shard.findOrCreate(groupId);
+        ErrorCode saved = save(group, Map.of());
+        if (saved != ErrorCode.NONE) {
+            shard.remove(group);
+        }
+        return saved;
+    }
+
     private static Struct refusal(String memberId, ErrorCode error) {
-        return new Struct().error(error).set("ProtocolName", null).set("MemberId", memberId);
+        return new Struct().error(error).set(PROTOCOL_NAME, null).set(MEMBER_ID, memberId);
     }
 
     private static CompletableFuture<Struct> refuse(String memberId, ErrorCode error) {
@@ -103,13 +109,13 @@ final class Membership {
     }
 
     private boolean hasRoom(Group group, String memberId) {
-        Member member = group.member(memberId);
+        Optional<Member> member = group.member(memberId);
         int maxSize = shard.config.maxSize();
         return switch (group.state()) {
             case EMPTY -> true;
             // 다시 참가한 수로 셈 - 최대 멤버 수를 줄였을 때 늦게 온 멤버부터 빠지게
-            case PREPARING_REBALANCE -> member != null && member.joining() || group.joining() < maxSize;
-            case COMPLETING_REBALANCE, STABLE -> member != null || group.members().size() < maxSize;
+            case PREPARING_REBALANCE -> member.filter(Member::joining).isPresent() || group.joining() < maxSize;
+            case COMPLETING_REBALANCE, STABLE -> member.isPresent() || group.members().size() < maxSize;
         };
     }
 
@@ -117,8 +123,8 @@ final class Membership {
     private CompletableFuture<Struct> enter(Group group, Joining joining) {
         String id = joining.newId();
         if (joining.fixed()) {
-            Member old = group.memberByInstance(joining.instanceId);
-            return old != null ? takeOver(group, old, id, joining) : add(group, id, joining);
+            return group.memberByInstance(joining.instanceId).map(old -> takeOver(group, old, id, joining))
+                    .orElseGet(() -> add(group, id, joining));
         }
         if (joining.version < MEMBER_ID_VERSION) {
             return add(group, id, joining);
@@ -148,10 +154,10 @@ final class Membership {
             return joining.fixed() ? refuse(NO_MEMBER, ErrorCode.UNKNOWN_SERVER_ERROR) : add(group, id, joining);
         }
         ErrorCode problem = check(group, id, joining.instanceId);
-        if (problem != null) {
+        if (problem != ErrorCode.NONE) {
             return refuse(id, problem);
         }
-        Member member = group.member(id);
+        Member member = group.member(id).orElseThrow();
         boolean changed = !member.protocols().equals(joining.protocols);
         return switch (group.state()) {
             case EMPTY -> refuse(id, ErrorCode.UNKNOWN_MEMBER_ID);
@@ -189,14 +195,14 @@ final class Membership {
             Member restored = group.rename(member, old.id);
             restored.update(old.protocols(), old.rebalanceTimeout(), old.sessionTimeout());
             awaitHeartbeat(group, restored);
-            return completedFuture(joined(group, restored, false).error(saved).set("MemberId", NO_MEMBER));
+            return completedFuture(joined(group, restored, false).error(saved).set(MEMBER_ID, NO_MEMBER));
         }
         if (joining.version < SKIP_ASSIGNMENT_VERSION) {
             // 배정을 건너뛰라고 할 수 없는 버전 - 옛 번호를 리더로 알려 다시 나누지 않게
-            return afterCommit(joined(group, member, false).set("Leader", oldLeader));
+            return afterCommit(joined(group, member, false).set(LEADER_MEMBER, oldLeader));
         }
         boolean leads = group.leads(member);
-        return afterCommit(joined(group, member, leads).set("SkipAssignment", leads));
+        return afterCommit(joined(group, member, leads).set(SKIP_ASSIGNMENT, leads));
     }
 
     private CompletableFuture<Struct> afterCommit(Struct joined) {
@@ -206,29 +212,25 @@ final class Membership {
     /** @param withMembers 파티션을 나눌 리더에게만 */
     private static Struct joined(Group group, Member member, boolean withMembers) {
         List<Struct> members = !withMembers ? List.of() : group.members().stream()
-                .map(one -> new Struct().set("MemberId", one.id).set("GroupInstanceId", one.instanceId)
-                        .set("Metadata", one.metadata(group.protocol()))).toList();
+                .map(one -> new Struct().set(MEMBER_ID, one.id).set(GROUP_INSTANCE_ID, one.instanceId)
+                        .set(PROTOCOL_METADATA, one.metadata(group.protocol()))).toList();
         return new Struct().error(ErrorCode.NONE)
-                .set("GenerationId", group.generation())
-                .set("ProtocolType", group.protocolType())
-                .set("ProtocolName", group.protocol())
-                .set("Leader", group.leader())
-                .set("MemberId", member.id)
-                .set("Members", members);
+                .set(GENERATION_ID, group.generation())
+                .set(PROTOCOL_TYPE, group.protocolType())
+                .set(PROTOCOL_NAME, group.protocol())
+                .set(LEADER_MEMBER, group.leader())
+                .set(MEMBER_ID, member.id)
+                .set(MEMBERS, members);
     }
 
-    /** @return 문제없으면 null */
+    /** 이 그룹의 멤버가 맞는지 */
     static ErrorCode check(Group group, String memberId, String instanceId) {
         if (instanceId != null) {
-            Member current = group.memberByInstance(instanceId);
-            if (current == null) {
-                return ErrorCode.UNKNOWN_MEMBER_ID;
-            }
-            if (!current.id.equals(memberId)) {
-                return ErrorCode.FENCED_INSTANCE_ID;
-            }
+            return group.memberByInstance(instanceId).map(current ->
+                            current.id.equals(memberId) ? ErrorCode.NONE : ErrorCode.FENCED_INSTANCE_ID)
+                    .orElse(ErrorCode.UNKNOWN_MEMBER_ID);
         }
-        return group.member(memberId) == null ? ErrorCode.UNKNOWN_MEMBER_ID : null;
+        return group.member(memberId).isPresent() ? ErrorCode.NONE : ErrorCode.UNKNOWN_MEMBER_ID;
     }
 
     /** 멤버가 바뀌었을 때마다 - 이미 모으는 중이면 다 모였는지만 확인 */
@@ -325,12 +327,13 @@ final class Membership {
 
     /** @return 리더의 배정을 기다리느라 나중에 끝날 수 있음 */
     CompletableFuture<Struct> sync(Struct request) {
-        Group group = shard.find(request.string("GroupId"));
-        ErrorCode problem = group == null ? ErrorCode.UNKNOWN_MEMBER_ID : checkSync(group, request);
-        if (problem != null) {
+        Optional<Group> found = shard.find(request.string(GROUP_ID));
+        ErrorCode problem = found.map(group -> checkSync(group, request)).orElse(ErrorCode.UNKNOWN_MEMBER_ID);
+        if (problem != ErrorCode.NONE) {
             return completedFuture(new Struct().error(problem));
         }
-        Member member = group.member(request.string("MemberId"));
+        Group group = found.orElseThrow();
+        Member member = group.member(request.string(MEMBER_ID)).orElseThrow();
         group.pendingSync().remove(member.id);
         if (group.pendingSync().isEmpty()) {
             shard.timers.cancel(syncKey(group));
@@ -342,26 +345,26 @@ final class Membership {
         member.awaitSync(response);
         if (group.leads(member)) {
             Map<String, ByteBuffer> assignments = new HashMap<>();
-            request.structs("Assignments")
-                    .forEach(one -> assignments.put(one.string("MemberId"), one.bytes("Assignment")));
+            request.structs(ASSIGNMENTS)
+                    .forEach(one -> assignments.put(one.string(MEMBER_ID), one.bytes(ASSIGNMENT)));
             assign(group, assignments);
         }
         return response;
     }
 
     private static ErrorCode checkSync(Group group, Struct request) {
-        ErrorCode problem = check(group, request.string("MemberId"), request.string("GroupInstanceId"));
-        if (problem != null) {
+        ErrorCode problem = check(group, request.string(MEMBER_ID), request.string(GROUP_INSTANCE_ID));
+        if (problem != ErrorCode.NONE) {
             return problem;
         }
-        if (request.int32("GenerationId") != group.generation()) {
+        if (request.int32(GENERATION_ID) != group.generation()) {
             return ErrorCode.ILLEGAL_GENERATION;
         }
-        if (differs(request.string("ProtocolType"), group.protocolType())
-                || differs(request.string("ProtocolName"), group.protocol())) {
+        if (differs(request.string(PROTOCOL_TYPE), group.protocolType())
+                || differs(request.string(PROTOCOL_NAME), group.protocol())) {
             return ErrorCode.INCONSISTENT_GROUP_PROTOCOL;
         }
-        return group.in(GroupState.PREPARING_REBALANCE) ? ErrorCode.REBALANCE_IN_PROGRESS : null;
+        return group.in(GroupState.PREPARING_REBALANCE) ? ErrorCode.REBALANCE_IN_PROGRESS : ErrorCode.NONE;
     }
 
     /** @param sent 옛 버전은 보내지 않아 null */
@@ -409,22 +412,25 @@ final class Membership {
 
     private static Struct assigned(Group group, Member member) {
         return new Struct().error(ErrorCode.NONE)
-                .set("ProtocolType", group.protocolType())
-                .set("ProtocolName", group.protocol())
-                .set("Assignment", member.assignment);
+                .set(PROTOCOL_TYPE, group.protocolType())
+                .set(PROTOCOL_NAME, group.protocol())
+                .set(ASSIGNMENT, member.assignment);
     }
 
     ErrorCode heartbeat(Struct request) {
-        Group group = shard.find(request.string("GroupId"));
-        ErrorCode problem = group == null ? ErrorCode.UNKNOWN_MEMBER_ID
-                : check(group, request.string("MemberId"), request.string("GroupInstanceId"));
-        if (problem != null) {
+        return shard.find(request.string(GROUP_ID)).map(group -> heartbeat(group, request))
+                .orElse(ErrorCode.UNKNOWN_MEMBER_ID);
+    }
+
+    private ErrorCode heartbeat(Group group, Struct request) {
+        ErrorCode problem = check(group, request.string(MEMBER_ID), request.string(GROUP_INSTANCE_ID));
+        if (problem != ErrorCode.NONE) {
             return problem;
         }
-        if (request.int32("GenerationId") != group.generation()) {
+        if (request.int32(GENERATION_ID) != group.generation()) {
             return ErrorCode.ILLEGAL_GENERATION;
         }
-        awaitHeartbeat(group, group.member(request.string("MemberId")));
+        awaitHeartbeat(group, group.member(request.string(MEMBER_ID)).orElseThrow());
         // 멤버가 리밸런싱을 알게 되는 길 - 이 응답을 보고 다시 참가
         return group.in(GroupState.PREPARING_REBALANCE) ? ErrorCode.REBALANCE_IN_PROGRESS : ErrorCode.NONE;
     }
@@ -439,13 +445,13 @@ final class Membership {
     }
 
     private void expireSession(Group group, String memberId) {
-        Member member = group.member(memberId);
-        if (member != null && !member.excused()) {
+        Optional<Member> member = group.member(memberId).filter(found -> !found.excused());
+        if (member.isPresent()) {
             remove(group, memberId);
             if (group.in(GroupState.PREPARING_REBALANCE)) {
                 finishJoinIfReady(group);
             } else {
-                prepare(group, Cause.EXPIRED, member);
+                prepare(group, Cause.EXPIRED, member.get());
             }
         } else if (group.pendingJoin().contains(memberId)) {
             // 번호만 받은 클라이언트 - 맡은 파티션이 없어 다시 나눌 일도 없음
@@ -469,26 +475,36 @@ final class Membership {
         }
     }
 
+    /** 다른 브로커가 맡게 됨 - 기다리던 멤버가 새 담당을 찾아가게 (onUnloaded) */
+    void abandon(Group group) {
+        for (Member member : group.members()) {
+            member.answerJoin(refusal(member.id, ErrorCode.NOT_COORDINATOR));
+            member.answerSync(new Struct().error(ErrorCode.NOT_COORDINATOR));
+        }
+    }
+
     /** @return 멤버마다 결과 */
     List<Struct> leave(Struct request) {
-        Group group = shard.find(request.string("GroupId"));
-        List<Struct> asked = request.structs("Members");
-        if (group == null) {
-            return asked.stream().map(one -> result(one, ErrorCode.UNKNOWN_MEMBER_ID)).toList();
-        }
+        List<Struct> asked = request.structs(MEMBERS);
+        return shard.find(request.string(GROUP_ID)).map(group -> leave(group, asked)).orElseGet(() ->
+                asked.stream().map(one -> result(one, ErrorCode.UNKNOWN_MEMBER_ID)).toList());
+    }
+
+    private List<Struct> leave(Group group, List<Struct> asked) {
         List<Struct> results = new ArrayList<>();
         boolean changed = false;
         Member last = null;
         for (Struct one : asked) {
-            String instanceId = one.string("GroupInstanceId");
-            String memberId = target(group, one.string("MemberId"), instanceId);
-            ErrorCode problem = group.pendingJoin().contains(memberId) ? null : check(group, memberId, instanceId);
-            if (problem == null) {
+            String instanceId = one.string(GROUP_INSTANCE_ID);
+            String memberId = target(group, one.string(MEMBER_ID), instanceId);
+            ErrorCode problem = group.pendingJoin().contains(memberId) ? ErrorCode.NONE
+                    : check(group, memberId, instanceId);
+            if (problem == ErrorCode.NONE) {
                 changed = true;
-                last = group.member(memberId);
+                last = group.member(memberId).orElse(last);
                 remove(group, memberId);
             }
-            results.add(result(one, problem == null ? ErrorCode.NONE : problem));
+            results.add(result(one, problem));
         }
         if (changed && !group.in(GroupState.EMPTY)) {
             rebalance(group, Cause.LEFT, last);
@@ -497,21 +513,19 @@ final class Membership {
     }
 
     private static Struct result(Struct asked, ErrorCode error) {
-        return asked.only("MemberId", "GroupInstanceId").error(error);
+        return asked.only(MEMBER_ID, GROUP_INSTANCE_ID).error(error);
     }
 
     /** 관리 도구는 고정 멤버의 이름만 알고 번호는 모름 */
     private static String target(Group group, String memberId, String instanceId) {
-        Member member = memberId.equals(NO_MEMBER) && instanceId != null ? group.memberByInstance(instanceId) : null;
-        return member == null ? memberId : member.id;
+        return memberId.equals(NO_MEMBER) && instanceId != null
+                ? group.memberByInstance(instanceId).map(member -> member.id).orElse(memberId) : memberId;
     }
 
     /** 참가 응답을 기다리던 중이면 다시 시도하게 알리고 제거 */
     private void remove(Group group, String memberId) {
-        Member member = group.member(memberId);
-        if (member != null) {
-            member.answerJoin(refusal(NO_MEMBER, ErrorCode.UNKNOWN_MEMBER_ID));
-        }
+        group.member(memberId).ifPresent(member ->
+                member.answerJoin(refusal(NO_MEMBER, ErrorCode.UNKNOWN_MEMBER_ID)));
         drop(group, memberId);
     }
 

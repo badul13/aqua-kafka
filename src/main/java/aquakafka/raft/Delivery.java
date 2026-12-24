@@ -88,9 +88,11 @@ final class Delivery implements Runnable {
     }
 
     private void deliverRecords() throws IOException {
-        ByteBuffer in = log.read(delivered, READ_BYTES, true).records();
-        for (RecordBatch batch = RecordBatch.next(in); batch != null && batch.lastOffset() < log.highWatermark();
-             batch = RecordBatch.next(in)) {
+        ByteBuffer in = log.read(delivered, READ_BYTES, true).orElseThrow().records();
+        for (RecordBatch batch : RecordBatch.all(in)) {
+            if (batch.lastOffset() >= log.highWatermark()) {
+                break;
+            }
             listener.committed(batch);
             delivered = batch.lastOffset() + 1;
         }

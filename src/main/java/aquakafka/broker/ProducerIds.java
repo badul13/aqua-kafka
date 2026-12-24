@@ -1,5 +1,7 @@
 package aquakafka.broker;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.Struct;
 
 import java.util.ArrayDeque;
@@ -40,14 +42,14 @@ final class ProducerIds {
 
     private void ask() {
         allocate.get().whenComplete((block, e) -> {
-            boolean received = e == null && block.int16("ErrorCode") == 0;
+            boolean received = e == null && block.int16(ERROR_CODE) == 0;
             Deque<CompletableFuture<Long>> ready = new ArrayDeque<>();
             long first;
             boolean more;
             synchronized (this) {
                 if (received) {
-                    next = block.int64("ProducerIdStart");
-                    end = next + block.int32("ProducerIdLen");
+                    next = block.int64(PRODUCER_ID_START);
+                    end = next + block.int32(PRODUCER_ID_LEN);
                 }
                 first = next;
                 while (!waiting.isEmpty() && (!received || next < end)) {

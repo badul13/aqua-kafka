@@ -18,9 +18,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.BooleanSupplier;
+
+import static aquakafka.protocol.FieldNames.*;
 
 /** 시험용 브로커 여러 대 - 진짜 소켓으로 연결, 시간 기준만 짧게 */
 final class Cluster implements AutoCloseable {
@@ -34,10 +38,16 @@ final class Cluster implements AutoCloseable {
 
     private final Path data;
     private final List<Voter> voters = new ArrayList<>();
-    private final Map<Integer, Running> running = new TreeMap<>();
+    /** 브로커마다 하나 - 알려 주는 주소는 이쪽 */
+    private final List<Relay> relays = new ArrayList<>();
+    private final List<Integer> ports = new ArrayList<>();
+    private final Set<Integer> isolated = ConcurrentHashMap.newKeySet();
+    private final Map<Integer, Running> running = new ConcurrentSkipListMap<>();
     /** 다음에 켜는 브로커부터 - 뒤처진 사본은 바로 제외되지 않게 길게 */
     ReplicationConfig replication = replication(1, 10_000);
     LogConfig log = LogConfig.DEFAULT;
+    /** 시험 중에 저절로 돌아가지 않게 길게 */
+    long balanceInterval = 60_000;
 
     static ReplicationConfig replication(int minIsr, int lagTimeMax) {
         return new ReplicationConfig(1, 3, minIsr, lagTimeMax, 100, 50);
@@ -49,7 +59,9 @@ final class Cluster implements AutoCloseable {
         for (int id = 1; id <= size; id++) {
             ServerSocket socket = new ServerSocket(0);
             reserved.add(socket);
-            voters.add(new Voter(id, "127.0.0.1", socket.getLocalPort()));
+            ports.add(socket.getLocalPort());
+            relays.add(new Relay(id, socket.getLocalPort(), isolated));
+            voters.add(new Voter(id, "127.0.0.1", relays.getLast().port()));
         }
         for (ServerSocket socket : reserved) {
             socket.close();
@@ -60,9 +72,9 @@ final class Cluster implements AutoCloseable {
     void start(int... ids) throws IOException {
         for (int id : ids) {
             Voter self = voters.get(id - 1);
-            SocketServer sockets = new SocketServer(self.host(), self.port(), new Recorder());
+            SocketServer sockets = new SocketServer(self.host(), ports.get(id - 1), new Recorder());
             Node node = new Node(new Node.Config(data.resolve("node-" + id), "cluster", self.host(), self.port(), true,
-                    new ClusterConfig(id, voters, TIMING, SESSION, HEARTBEAT, 1, replication), log,
+                    new ClusterConfig(id, voters, TIMING, SESSION, HEARTBEAT, balanceInterval, 1, replication), log,
                     new GroupConfig(3, 0, 1, 60_000, 10, 60_000, 60_000)));
             sockets.start(node.broker());
             node.start();
@@ -94,6 +106,16 @@ final class Cluster implements AutoCloseable {
         one.node.close();
     }
 
+    /** 켜져 있지만 나머지 브로커와는 서로 연결이 안 됨 */
+    void isolate(int id) {
+        isolated.add(id);
+        relays.forEach(Relay::cut);
+    }
+
+    void reconnect(int id) {
+        isolated.remove(id);
+    }
+
     Node node(int id) {
         return running.get(id).node;
     }
@@ -104,12 +126,12 @@ final class Cluster implements AutoCloseable {
 
     /** 켜진 것으로 알려진 브로커들 */
     static List<Integer> alive(Node node) {
-        return metadata(node).structs("Brokers").stream().map(broker -> broker.int32("NodeId")).toList();
+        return metadata(node).structs(BROKERS).stream().map(broker -> broker.int32(NODE_ID)).toList();
     }
 
     static Struct metadata(Node node) {
-        return send(node, Api.METADATA, 12, new Struct().set("Topics", null).set("AllowAutoTopicCreation", false)
-                .set("IncludeTopicAuthorizedOperations", false).set("IncludeClusterAuthorizedOperations", false))
+        return send(node, Api.METADATA, 12, new Struct().set(TOPICS, null).set(ALLOW_AUTO_TOPIC_CREATION, false)
+                .set(INCLUDE_TOPIC_AUTHORIZED_OPERATIONS, false).set(INCLUDE_CLUSTER_AUTHORIZED_OPERATIONS, false))
                 .join();
     }
 
@@ -118,9 +140,9 @@ final class Cluster implements AutoCloseable {
     }
 
     static CompletableFuture<Struct> create(Node node, String name, int partitions, int replicas) {
-        return send(node, Api.CREATE_TOPICS, 7, new Struct().set("ValidateOnly", false).set("Topics", List.of(
-                new Struct().set("Name", name).set("NumPartitions", partitions)
-                        .set("ReplicationFactor", (short) replicas))));
+        return send(node, Api.CREATE_TOPICS, 7, new Struct().set(VALIDATE_ONLY, false).set(TOPICS, List.of(
+                new Struct().set(NAME, name).set(NUM_PARTITIONS, partitions)
+                        .set(REPLICATION_FACTOR, (short) replicas))));
     }
 
     static void until(BooleanSupplier condition) throws InterruptedException {
@@ -130,7 +152,10 @@ final class Cluster implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public void close() throws IOException {
         ids().forEach(this::crash);
+        for (Relay relay : relays) {
+            relay.close();
+        }
     }
 }

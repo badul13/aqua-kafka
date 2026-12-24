@@ -1,15 +1,14 @@
 package aquakafka.protocol;
 
 import static aquakafka.protocol.Field.array;
-import static aquakafka.protocol.Field.arrayOf;
 import static aquakafka.protocol.Field.field;
-import static aquakafka.protocol.Type.BYTES;
-import static aquakafka.protocol.Type.INT32;
-import static aquakafka.protocol.Type.STRING;
+import static aquakafka.protocol.FieldNames.*;
 
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * 소비자들이 그룹 요청의 bytes 에 담는 내용 - 무엇을 구독하는지, 누가 무엇을 맡는지 (ConsumerProtocol)
@@ -23,53 +22,51 @@ public final class ConsumerProtocol {
 
     private static final int MAX_VERSION = 3;
 
-    private static final Schema SUBSCRIPTION = Schema.of("ConsumerProtocolSubscription", "none",
-            arrayOf("Topics", STRING, "0+"),
-            field("UserData", BYTES, "0+").nullable("0+").fallback(null),
-            array("OwnedPartitions", "1+",
-                    field("Topic", STRING, "1+"),
-                    arrayOf("Partitions", INT32, "1+")),
-            field("GenerationId", INT32, "2+").fallback(-1),
-            field("RackId", STRING, "3+").nullable("3+").fallback(null));
+    private static final Schema SUBSCRIBED = Schema.of("ConsumerProtocolSubscription", "none",
+            field(TOPIC_NAMES, "0+"),
+            field(USER_DATA, "0+").nullable("0+").fallback(null),
+            array(OWNED_PARTITIONS, "1+",
+                    field(TOPIC, "1+"),
+                    field(PARTITION_NUMBERS, "1+")),
+            field(GENERATION_ID, "2+").fallback(-1),
+            field(RACK_ID, "3+").nullable("3+").fallback(null));
 
-    private static final Schema ASSIGNMENT = Schema.of("ConsumerProtocolAssignment", "none",
-            array("AssignedPartitions", "0+",
-                    field("Topic", STRING, "0+"),
-                    arrayOf("Partitions", INT32, "0+")),
-            field("UserData", BYTES, "0+").nullable("0+").fallback(null));
+    private static final Schema ASSIGNED = Schema.of("ConsumerProtocolAssignment", "none",
+            array(ASSIGNED_PARTITIONS, "0+",
+                    field(TOPIC, "0+"),
+                    field(PARTITION_NUMBERS, "0+")),
+            field(USER_DATA, "0+").nullable("0+").fallback(null));
+
+    /** 이 내용이 담기는 필드 */
+    private static final Map<FieldName<?>, Schema> CONTENTS = Map.of(PROTOCOL_METADATA, SUBSCRIBED,
+            MEMBER_METADATA, SUBSCRIBED, ASSIGNMENT, ASSIGNED, MEMBER_ASSIGNMENT, ASSIGNED);
 
     private ConsumerProtocol() {
     }
 
-    /** @return 구독하는 토픽 이름 - 읽을 수 없으면 null */
-    public static List<String> topics(ByteBuffer subscription) {
-        Struct message = first(SUBSCRIPTION, subscription);
-        return message == null ? null : message.strings("Topics");
+    /** 구독하는 토픽 이름 - 이 형식으로 읽힐 때만 */
+    public static Optional<List<String>> topics(ByteBuffer subscription) {
+        return first(SUBSCRIBED, subscription).map(message -> message.strings(TOPIC_NAMES));
     }
 
     /** @return 토픽마다 Topic 과 Partitions - 읽을 수 없으면 빈 목록 */
     public static List<Struct> assigned(ByteBuffer assignment) {
-        Struct message = first(ASSIGNMENT, assignment);
-        return message == null ? List.of() : message.structs("AssignedPartitions");
+        return first(ASSIGNED, assignment).map(message -> message.structs(ASSIGNED_PARTITIONS)).orElse(List.of());
     }
 
-    private static Struct first(Schema schema, ByteBuffer bytes) {
+    private static Optional<Struct> first(Schema schema, ByteBuffer bytes) {
         ByteBuffer in = bytes.duplicate();
         try {
             in.getShort();
-            return Codec.read(schema, 0, in, Spans.NONE);
+            return Optional.of(Codec.read(schema, 0, in, Spans.NONE));
         } catch (BufferUnderflowException | InvalidRequestException e) {
-            return null;
+            return Optional.empty();
         }
     }
 
     /** 다른 종류의 그룹은 bytes 의 모양도 다름 - 남는 바이트 없이 읽힐 때만 필드로 */
-    static void read(String field, ByteBuffer in, int end, Spans spans) {
-        Schema schema = switch (field) {
-            case "Metadata", "MemberMetadata" -> SUBSCRIPTION;
-            case "Assignment", "MemberAssignment" -> ASSIGNMENT;
-            default -> null;
-        };
+    static void read(FieldName<?> field, ByteBuffer in, int end, Spans spans) {
+        Schema schema = CONTENTS.get(field);
         int start = in.position();
         if (schema == null || end - start < Short.BYTES) {
             return;

@@ -1,5 +1,7 @@
 package aquakafka.protocol;
 
+import static aquakafka.protocol.FieldNames.*;
+
 /**
  * 메시지를 읽어 가는 쪽
  *
@@ -13,11 +15,9 @@ public record FetchSource(int broker, long epoch) {
     /** @param request Fetch 나 ListOffsets */
     public static FetchSource of(Struct request) {
         // Fetch v15 부터는 구조체 안에
-        Struct state = request.struct("ReplicaState");
-        if (state != null && state.int32("ReplicaId") != CONSUMER) {
-            return new FetchSource(state.int32("ReplicaId"), state.int64("ReplicaEpoch"));
-        }
-        return new FetchSource(request.has("ReplicaId") ? request.int32("ReplicaId") : CONSUMER, -1);
+        return request.struct(REPLICA_STATE).filter(state -> state.int32(REPLICA_ID) != CONSUMER)
+                .map(state -> new FetchSource(state.int32(REPLICA_ID), state.int64(REPLICA_EPOCH)))
+                .orElseGet(() -> new FetchSource(request.has(REPLICA_ID) ? request.int32(REPLICA_ID) : CONSUMER, -1));
     }
 
     public boolean follower() {

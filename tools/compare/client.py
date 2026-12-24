@@ -57,24 +57,7 @@ def call(port, api, v, d, wait=5, client='cmp'):
     return out
 
 
-# 리더 교체 횟수도 비교할지 - 재시작 뒤에는 끔 (restart.py)
-compare_epoch = True
-
-
-def without_epoch(records):
-    """배치마다 PartitionLeaderEpoch 를 0 으로"""
-    out, at = bytearray(records), 0
-    while at + 16 <= len(out):
-        out[at + 12:at + 16] = bytes(4)
-        at += 12 + struct.unpack('>i', out[at + 8:at + 12])[0]
-    return bytes(out)
-
-
 def mask(x, key=None):
-    if not compare_epoch and key == 'LeaderEpoch' and x >= 0:
-        return 'n'
-    if not compare_epoch and key == 'Records' and x:
-        x = without_epoch(x)
     if isinstance(x, dict):
         return {k: mask(v, k) for k, v in x.items()}
     if isinstance(x, list):
@@ -194,7 +177,7 @@ def ordered(response):
             for topic in response.get(topics) or []:
                 for partitions in ('Partitions', 'PartitionResponses'):
                     if partitions in topic:
-                        topic[partitions].sort(key=lambda p: p.get('PartitionIndex', p.get('Index')))
+                        topic[partitions].sort(key=lambda p: next(p[k] for k in ('PartitionIndex', 'Index', 'Partition') if k in p))
     return response
 
 
@@ -213,6 +196,12 @@ def fetch(label, v, name, topic_ids, *parts, wait=0, min_bytes=1, max_bytes=1 <<
 def offsets(label, v, name, *parts, **k):
     data = [dict(PartitionIndex=i, Timestamp=ts, **x) for i, ts, x in parts]
     return each(label, 'ListOffsets', v, lambda p: dict(ReplicaId=-1, Topics=[dict(Name=name, Partitions=data)], **k))
+
+
+def epochs(label, v, name, *parts, **k):
+    data = [dict(Partition=i, LeaderEpoch=e, **x) for i, e, x in parts]
+    return each(label, 'OffsetForLeaderEpoch', v,
+                lambda p: dict(ReplicaId=-1, Topics=[dict(Topic=name, Partitions=data)], **k))
 
 
 def settle(name):

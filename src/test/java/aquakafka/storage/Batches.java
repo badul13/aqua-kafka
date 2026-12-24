@@ -29,7 +29,7 @@ public final class Batches {
         return build(timestamp, -1, -1, true, values);
     }
 
-    static ByteBuffer from(long producerId, int sequence, String... values) {
+    public static ByteBuffer from(long producerId, int sequence, String... values) {
         return build(NOW, producerId, sequence, false, values);
     }
 

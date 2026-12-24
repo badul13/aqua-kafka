@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -114,9 +115,9 @@ public final class DataFolder implements AutoCloseable {
         old = new OldMetadata(List.copyOf(topics), producerIdLimit);
     }
 
-    /** 혼자 저장하던 때의 토픽 - 없거나 이미 옮겼으면 null */
-    public OldMetadata old() {
-        return old;
+    /** 혼자 저장하던 때의 토픽 - 아직 안 옮긴 것이 있을 때만 */
+    public Optional<OldMetadata> old() {
+        return Optional.ofNullable(old);
     }
 
     /** 옮긴 뒤 - 다음 기동 때 또 옮기지 않게 */

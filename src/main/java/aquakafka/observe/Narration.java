@@ -1,5 +1,7 @@
 package aquakafka.observe;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.ApiNames;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
@@ -8,6 +10,7 @@ import aquakafka.protocol.Struct;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -35,24 +38,25 @@ public record Narration(String question, String answer, String group, List<Strin
     /** @param results 응답의 토픽 목록 */
     private static Narration about(List<Struct> results, String question, String answer, boolean refused) {
         // 번호로만 물은 모르는 토픽 - 이름 없음
-        List<String> names = results.stream().map(result -> result.string("Name")).filter(Objects::nonNull)
+        List<String> names = results.stream().map(result -> result.string(NAME)).filter(Objects::nonNull)
                 .limit(MAX_TOPICS).toList();
         return new Narration(question, answer, names, false, refused);
     }
 
     /**
-     * @param request 해석한 본문 - 모르는 버전의 ApiVersions 면 null
+     * @param request 해석한 본문 - 모르는 버전의 ApiVersions 면 빈 본문
      * @param repeated 지난번과 똑같은 요청
      */
     static Narration of(RequestHeader header, Struct request, Struct response, boolean repeated,
-                        Function<UUID, String> topicNames) {
+                        Function<UUID, Optional<String>> topicNames) {
         return switch (header.api()) {
             case PRODUCE -> MessageNarration.produce(request, response, topicNames);
             case FETCH -> MessageNarration.fetch(request, response, topicNames);
             case LIST_OFFSETS -> MessageNarration.listOffsets(request, response);
-            case INIT_PRODUCER_ID -> response.int16("ErrorCode") != 0
-                    ? new Narration("프로듀서 번호 발급", "트랜잭션 미지원", true)
-                    : new Narration("프로듀서 번호 발급", "번호 " + response.int64("ProducerId"), false);
+            case OFFSET_FOR_LEADER_EPOCH -> MessageNarration.leaderEpochs(response);
+            case INIT_PRODUCER_ID -> response.int16(ERROR_CODE) != 0
+                    ? new Narration("프로듀서 번호 발급", reason(response.int16(ERROR_CODE)), true)
+                    : new Narration("프로듀서 번호 발급", "번호 " + response.int64(PRODUCER_ID), false);
             case API_VERSIONS -> apiVersions(response);
             case METADATA -> metadata(header.version(), request, response);
             case CREATE_TOPICS -> createTopics(request, response);
@@ -75,9 +79,9 @@ public record Narration(String question, String answer, String group, List<Strin
 
     /** 새 메시지도 오류도 없는 Fetch 응답 */
     static boolean nothingNew(Struct response) {
-        return response.firstError() == 0 && response.structs("Responses").stream()
-                .flatMap(topic -> topic.structs("Partitions").stream())
-                .noneMatch(partition -> partition.records("Records").hasRemaining());
+        return response.firstError() == 0 && response.structs(RESPONSES).stream()
+                .flatMap(topic -> topic.structs(PARTITIONS).stream())
+                .noneMatch(partition -> partition.bytes(RECORDS).hasRemaining());
     }
 
     /** 응답 없이 접속을 닫은 요청 */
@@ -89,38 +93,38 @@ public record Narration(String question, String answer, String group, List<Strin
     }
 
     private static Narration apiVersions(Struct response) {
-        if (response.int16("ErrorCode") != 0) {
+        if (response.int16(ERROR_CODE) != 0) {
             return new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", true);
         }
-        return new Narration("지원 기능 확인", response.structs("ApiKeys").size() + "가지 지원", false);
+        return new Narration("지원 기능 확인", response.structs(API_KEYS).size() + "가지 지원", false);
     }
 
     private static Narration metadata(int version, Struct request, Struct response) {
-        List<Struct> asked = request.structs("Topics");
-        List<Struct> found = response.structs("Topics");
+        List<Struct> asked = request.structs(TOPICS);
+        List<Struct> found = response.structs(TOPICS);
         if (asked == null || version == 0 && asked.isEmpty()) {
             return new Narration("전체 토픽 조회", "토픽 " + found.size() + "개", List.of(), true, false);
         }
         if (asked.isEmpty()) {
-            return new Narration("브로커 위치 조회", "브로커 " + response.structs("Brokers").size() + "대", false);
+            return new Narration("브로커 위치 조회", "브로커 " + response.structs(BROKERS).size() + "대", false);
         }
         if (found.size() != 1) {
-            long missing = found.stream().filter(topic -> topic.int16("ErrorCode") != 0).count();
+            long missing = found.stream().filter(topic -> topic.int16(ERROR_CODE) != 0).count();
             return about(found, "토픽 " + found.size() + "개 조회",
                     missing == 0 ? "모두 있음" : missing + "개 조회 실패", missing > 0);
         }
         Struct topic = found.getFirst();
-        int error = topic.int16("ErrorCode");
-        return about(found, "토픽 조회", error == 0 ? "파티션 " + topic.structs("Partitions").size() + "개"
+        int error = topic.int16(ERROR_CODE);
+        return about(found, "토픽 조회", error == 0 ? "파티션 " + topic.structs(PARTITIONS).size() + "개"
                 : reason(error), error != 0);
     }
 
     private static Narration createTopics(Struct request, Struct response) {
-        boolean check = request.bool("ValidateOnly");
+        boolean check = request.bool(VALIDATE_ONLY);
         String question = check ? "생성 가능 여부 확인" : "토픽 생성";
-        List<Struct> results = response.structs("Topics");
+        List<Struct> results = response.structs(TOPICS);
         if (results.size() != 1) {
-            long failed = results.stream().filter(result -> result.int16("ErrorCode") != 0).count();
+            long failed = results.stream().filter(result -> result.int16(ERROR_CODE) != 0).count();
             List<String> parts = new ArrayList<>();
             if (failed < results.size()) {
                 parts.add((results.size() - failed) + "개 " + (check ? "가능" : "완료"));
@@ -132,18 +136,14 @@ public record Narration(String question, String answer, String group, List<Strin
                     parts.isEmpty() ? "대상 없음" : String.join(" · ", parts), failed > 0);
         }
         Struct result = results.getFirst();
-        int error = result.int16("ErrorCode");
+        int error = result.int16(ERROR_CODE);
         String answer = error != 0 ? reason(error)
-                : (check ? "가능" : "완료") + " · 파티션 " + result.int32("NumPartitions") + "개";
+                : (check ? "가능" : "완료") + " · 파티션 " + result.int32(NUM_PARTITIONS) + "개";
         return about(results, question, answer, error != 0);
     }
 
     static String reason(int code) {
-        ErrorCode error = ErrorCode.of(code);
-        if (error == null) {
-            return "오류 " + code;
-        }
-        return switch (error) {
+        return switch (ErrorCode.of(code)) {
             case UNKNOWN_TOPIC_OR_PARTITION, UNKNOWN_TOPIC_ID -> "없는 토픽";
             case INVALID_TOPIC_EXCEPTION -> "쓸 수 없는 이름";
             case TOPIC_ALREADY_EXISTS -> "이미 있는 토픽";
@@ -162,7 +162,12 @@ public record Narration(String question, String answer, String group, List<Strin
             case TRANSACTIONAL_ID_AUTHORIZATION_FAILED -> "트랜잭션 미지원";
             case KAFKA_STORAGE_ERROR -> "디스크 오류";
             case FETCH_SESSION_ID_NOT_FOUND -> "모르는 세션";
-            case COORDINATOR_NOT_AVAILABLE -> "담당 브로커 준비 중";
+            case LEADER_NOT_AVAILABLE -> "리더 없는 파티션";
+            case NOT_LEADER_OR_FOLLOWER, FENCED_LEADER_EPOCH, UNKNOWN_LEADER_EPOCH -> "리더가 바뀐 파티션";
+            case OFFSET_NOT_AVAILABLE -> "새 리더 준비 중";
+            case NOT_ENOUGH_REPLICAS, NOT_ENOUGH_REPLICAS_AFTER_APPEND -> "모자란 사본";
+            case REQUEST_TIMED_OUT -> "시간 초과";
+            case COORDINATOR_NOT_AVAILABLE, COORDINATOR_LOAD_IN_PROGRESS -> "담당 브로커 준비 중";
             case NOT_COORDINATOR -> "담당 브로커 아님";
             case INVALID_GROUP_ID -> "쓸 수 없는 그룹 이름";
             case GROUP_ID_NOT_FOUND -> "없는 그룹";

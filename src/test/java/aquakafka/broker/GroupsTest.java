@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -63,15 +64,17 @@ class GroupsTest {
         node = Nodes.start(data, 1, false, LogConfig.DEFAULT, config);
         topics = node.topics();
         broker = node.broker();
+        Nodes.awaitGroups(node);
     }
 
     /** 저장할 토픽이 생길 때까지 다시 물음 */
     private Struct coordinator() {
         Struct found = findCoordinator();
-        while (found.int16("ErrorCode") != 0) {
+        while (found.int16(ERROR_CODE) != 0) {
             Thread.onSpinWait();
             found = findCoordinator();
         }
+        Nodes.awaitGroups(node);
         return found;
     }
 
@@ -90,8 +93,8 @@ class GroupsTest {
     }
 
     private Struct findCoordinator() {
-        return send(Api.FIND_COORDINATOR, 4, new Struct().set("KeyType", (byte) 0).set("CoordinatorKeys", List.of("g")))
-                .join().structs("Coordinators").getFirst();
+        return send(Api.FIND_COORDINATOR, 4, new Struct().set(KEY_TYPE, (byte) 0).set(COORDINATOR_KEYS, List.of("g")))
+                .join().structs(COORDINATORS).getFirst();
     }
 
     /** 시험용 소비자 - 한 토픽만 구독 */
@@ -121,36 +124,37 @@ class GroupsTest {
             if (!response.isDone() || error(response) != ErrorCode.MEMBER_ID_REQUIRED) {
                 return response;
             }
-            id = response.join().string("MemberId");
+            id = response.join().string(MEMBER_ID);
             return request();
         }
 
         private CompletableFuture<Struct> request() {
-            return send(Api.JOIN_GROUP, 9, new Struct().set("GroupId", "g").set("SessionTimeoutMs", session)
-                    .set("RebalanceTimeoutMs", rebalance).set("MemberId", id).set("GroupInstanceId", instanceId)
-                    .set("ProtocolType", "consumer").set("Reason", null)
-                    .set("Protocols", List.of(new Struct().set("Name", "range").set("Metadata", subscription(topic)))));
+            return send(Api.JOIN_GROUP, 9, new Struct().set(GROUP_ID, "g").set(SESSION_TIMEOUT_MS, session)
+                    .set(REBALANCE_TIMEOUT_MS, rebalance).set(MEMBER_ID, id).set(GROUP_INSTANCE_ID, instanceId)
+                    .set(PROTOCOL_TYPE, "consumer").set(REASON, null)
+                    .set(PROTOCOLS, List.of(new Struct().set(NAME, "range")
+                            .set(PROTOCOL_METADATA, subscription(topic)))));
         }
 
         private Struct joined(CompletableFuture<Struct> response) {
             assertEquals(ErrorCode.NONE, error(response));
-            id = response.join().string("MemberId");
-            generation = response.join().int32("GenerationId");
+            id = response.join().string(MEMBER_ID);
+            generation = response.join().int32(GENERATION_ID);
             return response.join();
         }
 
         /** @param assignments 리더가 아니면 빈 묶음 */
         private CompletableFuture<Struct> sync(Map<Consumer, String> assignments) {
-            return send(Api.SYNC_GROUP, 5, new Struct().set("GroupId", "g").set("GenerationId", generation)
-                    .set("MemberId", id).set("GroupInstanceId", instanceId).set("ProtocolType", "consumer")
-                    .set("ProtocolName", "range").set("Assignments", assignments.entrySet().stream()
-                            .map(one -> new Struct().set("MemberId", one.getKey().id)
-                                    .set("Assignment", bytes(one.getValue()))).toList()));
+            return send(Api.SYNC_GROUP, 5, new Struct().set(GROUP_ID, "g").set(GENERATION_ID, generation)
+                    .set(MEMBER_ID, id).set(GROUP_INSTANCE_ID, instanceId).set(PROTOCOL_TYPE, "consumer")
+                    .set(PROTOCOL_NAME, "range").set(ASSIGNMENTS, assignments.entrySet().stream()
+                            .map(one -> new Struct().set(MEMBER_ID, one.getKey().id)
+                                    .set(ASSIGNMENT, bytes(one.getValue()))).toList()));
         }
 
         private ErrorCode heartbeat() {
-            return error(send(Api.HEARTBEAT, 4, new Struct().set("GroupId", "g").set("GenerationId", generation)
-                    .set("MemberId", id).set("GroupInstanceId", instanceId)));
+            return error(send(Api.HEARTBEAT, 4, new Struct().set(GROUP_ID, "g").set(GENERATION_ID, generation)
+                    .set(MEMBER_ID, id).set(GROUP_INSTANCE_ID, instanceId)));
         }
 
         private ErrorCode commit(int partition, long offset) {
@@ -159,8 +163,8 @@ class GroupsTest {
         }
 
         private ErrorCode leave() {
-            return ErrorCode.of(send(Api.LEAVE_GROUP, 5, new Struct().set("GroupId", "g").set("Members",
-                    List.of(new Struct().set("MemberId", id).set("GroupInstanceId", instanceId).set("Reason", null))))
+            return ErrorCode.of(send(Api.LEAVE_GROUP, 5, new Struct().set(GROUP_ID, "g").set(MEMBERS,
+                    List.of(new Struct().set(MEMBER_ID, id).set(GROUP_INSTANCE_ID, instanceId).set(REASON, null))))
                     .join().firstError());
         }
     }
@@ -170,12 +174,12 @@ class GroupsTest {
     }
 
     private static Struct commitRequest(String memberId, int generation, int partition, long offset) {
-        return new Struct().set("GroupId", "g").set("GenerationIdOrMemberEpoch", generation)
-                .set("MemberId", memberId).set("GroupInstanceId", null).set("RetentionTimeMs", -1L)
-                .set("Topics", List.of(new Struct().set("Name", "t").set("TopicId", Uuids.ZERO)
-                        .set("Partitions", List.of(new Struct().set("PartitionIndex", partition)
-                                .set("CommittedOffset", offset).set("CommittedLeaderEpoch", -1)
-                                .set("CommittedMetadata", "")))));
+        return new Struct().set(GROUP_ID, "g").set(GENERATION_ID_OR_MEMBER_EPOCH, generation)
+                .set(MEMBER_ID, memberId).set(GROUP_INSTANCE_ID, null).set(RETENTION_TIME_MS, -1L)
+                .set(TOPICS, List.of(new Struct().set(NAME, "t").set(TOPIC_ID, Uuids.ZERO)
+                        .set(PARTITIONS, List.of(new Struct().set(PARTITION_INDEX, partition)
+                                .set(COMMITTED_OFFSET, offset).set(COMMITTED_LEADER_EPOCH, -1)
+                                .set(COMMITTED_METADATA, "")))));
     }
 
     /** ConsumerProtocolSubscription v0 */
@@ -191,19 +195,19 @@ class GroupsTest {
 
     private static String assigned(CompletableFuture<Struct> response) {
         assertEquals(ErrorCode.NONE, error(response));
-        return StandardCharsets.UTF_8.decode(response.join().bytes("Assignment").duplicate()).toString();
+        return StandardCharsets.UTF_8.decode(response.join().bytes(ASSIGNMENT).duplicate()).toString();
     }
 
     private static ErrorCode error(CompletableFuture<Struct> response) {
-        return ErrorCode.of(response.join().int16("ErrorCode"));
+        return ErrorCode.of(response.join().int16(ERROR_CODE));
     }
 
     private long offset(int partition) {
-        return send(Api.OFFSET_FETCH, 9, new Struct().set("RequireStable", false).set("Groups", List.of(new Struct()
-                .set("GroupId", "g").set("MemberId", null).set("MemberEpoch", -1).set("Topics", List.of(new Struct()
-                        .set("Name", "t").set("TopicId", Uuids.ZERO).set("PartitionIndexes", List.of(partition)))))))
-                .join().structs("Groups").getFirst().structs("Topics").getFirst().structs("Partitions").getFirst()
-                .int64("CommittedOffset");
+        return send(Api.OFFSET_FETCH, 9, new Struct().set(REQUIRE_STABLE, false).set(GROUPS, List.of(new Struct()
+                .set(GROUP_ID, "g").set(MEMBER_ID, null).set(MEMBER_EPOCH, -1).set(TOPICS, List.of(new Struct()
+                        .set(NAME, "t").set(TOPIC_ID, Uuids.ZERO).set(PARTITION_INDEXES, List.of(partition)))))))
+                .join().structs(GROUPS).getFirst().structs(TOPICS).getFirst().structs(PARTITIONS).getFirst()
+                .int64(COMMITTED_OFFSET);
     }
 
     private GroupInfo group() {
@@ -240,11 +244,11 @@ class GroupsTest {
         start();
         assertEquals(ErrorCode.NOT_COORDINATOR, error(consumer().request()));
         Struct first = findCoordinator();
-        assertEquals(ErrorCode.COORDINATOR_NOT_AVAILABLE.code(), first.int16("ErrorCode"));
-        assertEquals(-1, first.int32("NodeId"));
+        assertEquals(ErrorCode.COORDINATOR_NOT_AVAILABLE.code(), first.int16(ERROR_CODE));
+        assertEquals(-1, first.int32(NODE_ID));
         Struct second = coordinator();
-        assertEquals(1, second.int32("NodeId"));
-        assertEquals(3, topics.get("__consumer_offsets").partitions().size());
+        assertEquals(1, second.int32(NODE_ID));
+        assertEquals(3, topics.get("__consumer_offsets").orElseThrow().partitions().size());
     }
 
     @Test
@@ -257,9 +261,9 @@ class GroupsTest {
         Struct leader = a.joined(first);
         Struct other = b.joined(second);
         assertEquals(List.of(1, 1), List.of(a.generation, b.generation));
-        assertEquals(a.id, other.string("Leader"));
-        assertEquals(List.of(a.id, b.id), leader.structs("Members").stream().map(one -> one.string("MemberId")).toList());
-        assertEquals(List.of(), other.structs("Members"));
+        assertEquals(a.id, other.string(LEADER_MEMBER));
+        assertEquals(List.of(a.id, b.id), leader.structs(MEMBERS).stream().map(one -> one.string(MEMBER_ID)).toList());
+        assertEquals(List.of(), other.structs(MEMBERS));
         assertEquals("CompletingRebalance", state());
         assertEquals("", assigned(a.sync(Map.of(b, "all"))));
         assertEquals("all", assigned(b.sync(Map.of())));
@@ -337,8 +341,8 @@ class GroupsTest {
         b.joined(second);
         assertEquals(ErrorCode.REBALANCE_IN_PROGRESS, error(b.sync(Map.of())));
         Struct alone = b.joined(b.join());
-        assertEquals(b.id, alone.string("Leader"));
-        assertEquals(1, alone.structs("Members").size());
+        assertEquals(b.id, alone.string(LEADER_MEMBER));
+        assertEquals(1, alone.structs(MEMBERS).size());
     }
 
     @Test
@@ -349,7 +353,7 @@ class GroupsTest {
             waiting.add(consumer().join());
             Thread.sleep(DELAY * 2 / 3);
         }
-        List<Integer> generations = waiting.stream().map(response -> response.join().int32("GenerationId")).toList();
+        List<Integer> generations = waiting.stream().map(response -> response.join().int32(GENERATION_ID)).toList();
         assertEquals(List.of(1, 1, 1), generations);
         assertTrue(System.nanoTime() - started >= 2L * DELAY * 1_000_000);
     }
@@ -385,9 +389,9 @@ class GroupsTest {
 
         Consumer leader = new Consumer("a", "t");
         Struct joined = leader.joined(leader.join());
-        assertTrue(joined.bool("SkipAssignment"));
-        assertEquals(leader.id, joined.string("Leader"));
-        assertEquals(2, joined.structs("Members").size());
+        assertTrue(joined.bool(SKIP_ASSIGNMENT));
+        assertEquals(leader.id, joined.string(LEADER_MEMBER));
+        assertEquals(2, joined.structs(MEMBERS).size());
     }
 
     @Test
@@ -465,7 +469,7 @@ class GroupsTest {
         a.joined(a.join());
         a.sync(Map.of(a, "all")).join();
         a.commit(0, 5);
-        Struct request = new Struct().set("GroupsNames", List.of("g"));
+        Struct request = new Struct().set(GROUPS_NAMES, List.of("g"));
         assertEquals(ErrorCode.NON_EMPTY_GROUP.code(), (short) send(Api.DELETE_GROUPS, 2, request).join().firstError());
         a.leave();
         assertEquals(0, send(Api.DELETE_GROUPS, 2, request).join().firstError());
@@ -509,9 +513,9 @@ class GroupsTest {
         open();
         assertEquals(ErrorCode.NOT_COORDINATOR, a.heartbeat());
         assertEquals(List.of(), broker.groups());
-        Struct other = new Struct().set("GroupId", "h").set("GenerationIdOrMemberEpoch", -1).set("MemberId", "")
-                .set("GroupInstanceId", null).set("RetentionTimeMs", -1L)
-                .set("Topics", commitRequest("", -1, 0, 3).structs("Topics"));
+        Struct other = new Struct().set(GROUP_ID, "h").set(GENERATION_ID_OR_MEMBER_EPOCH, -1).set(MEMBER_ID, "")
+                .set(GROUP_INSTANCE_ID, null).set(RETENTION_TIME_MS, -1L)
+                .set(TOPICS, commitRequest("", -1, 0, 3).structs(TOPICS));
         assertEquals(0, send(Api.OFFSET_COMMIT, 9, other).join().firstError());
         assertEquals(List.of("h"), broker.groups().stream().map(GroupInfo::id).toList());
     }

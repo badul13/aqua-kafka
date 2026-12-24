@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -89,7 +90,7 @@ public final class DashboardServer implements AutoCloseable {
         try (OutputStream body = request.getResponseBody()) {
             send(body, "broker", DashboardJson.broker(broker, startedAt));
             long seq = 0;
-            String lastState = null;
+            String lastState = "";
             long lastWrite = System.currentTimeMillis();
             while (running) {
                 List<Event> events = recorder.after(seq, TICK_MILLIS);
@@ -132,12 +133,10 @@ public final class DashboardServer implements AutoCloseable {
     private void exchange(HttpExchange request) throws IOException {
         String path = request.getRequestURI().getPath();
         String id = path.substring(path.lastIndexOf('/') + 1);
-        Event.Exchange exchange = id.matches("\\d{1,18}") ? recorder.exchange(Long.parseLong(id)) : null;
-        if (exchange == null) {
-            reply(request, 404, "json", "{}".getBytes(StandardCharsets.UTF_8));
-        } else {
-            reply(request, 200, "json", DashboardJson.wire(exchange).getBytes(StandardCharsets.UTF_8));
-        }
+        Optional<Event.Exchange> exchange = id.matches("\\d{1,18}") ? recorder.exchange(Long.parseLong(id))
+                : Optional.empty();
+        reply(request, exchange.isPresent() ? 200 : 404, "json",
+                exchange.map(DashboardJson::wire).orElse("{}").getBytes(StandardCharsets.UTF_8));
     }
 
     private void file(HttpExchange request) throws IOException {
@@ -146,10 +145,10 @@ public final class DashboardServer implements AutoCloseable {
             path += "index.html";
         }
         // ".." 차단 - 화면 파일 밖 접근 방지
-        byte[] content = path.contains("..") ? null : read(STATIC_ROOT + path);
-        if (content != null) {
+        Optional<byte[]> content = path.contains("..") ? Optional.empty() : read(STATIC_ROOT + path);
+        if (content.isPresent()) {
             String extension = path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-            reply(request, 200, extension, content);
+            reply(request, 200, extension, content.get());
         } else if (path.equals("/index.html")) {
             reply(request, 503, "html", NOT_BUILT.getBytes(StandardCharsets.UTF_8));
         } else {
@@ -157,9 +156,9 @@ public final class DashboardServer implements AutoCloseable {
         }
     }
 
-    private static byte[] read(String resource) throws IOException {
+    private static Optional<byte[]> read(String resource) throws IOException {
         try (InputStream in = DashboardServer.class.getClassLoader().getResourceAsStream(resource)) {
-            return in == null ? null : in.readAllBytes();
+            return in == null ? Optional.empty() : Optional.of(in.readAllBytes());
         }
     }
 

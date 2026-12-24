@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
@@ -37,8 +38,8 @@ final class Group {
     private final Set<String> pendingJoin = new HashSet<>();
     /** 이번 세대에 맡은 파티션을 아직 묻지 않은 멤버 */
     private final Set<String> pendingSync = new HashSet<>();
-    /** 멤버들이 구독하는 토픽 - 모르면 null */
-    private Set<String> subscribed;
+    /** 멤버들이 구독하는 토픽 - 모르면 없음 */
+    private Optional<Set<String>> subscribed = Optional.empty();
     /** 첫 참가를 모으는 사이에 멤버가 더 왔는지 - 기다리는 시간을 늘릴 이유 */
     boolean grown;
     /** 마지막으로 다시 나누게 된 이유와 그 멤버의 번호 - 없으면 null */
@@ -122,15 +123,13 @@ final class Group {
         return members.values();
     }
 
-    /** 없으면 null */
-    Member member(String memberId) {
-        return members.get(memberId);
+    Optional<Member> member(String memberId) {
+        return Optional.ofNullable(members.get(memberId));
     }
 
-    /** 껐다 켠 멤버의 자리 - 없으면 null */
-    Member memberByInstance(String instanceId) {
-        return members.values().stream().filter(member -> instanceId.equals(member.instanceId)).findFirst()
-                .orElse(null);
+    /** 껐다 켠 멤버의 자리 */
+    Optional<Member> memberByInstance(String instanceId) {
+        return members.values().stream().filter(member -> instanceId.equals(member.instanceId)).findFirst();
     }
 
     void add(Member member, String type, CompletableFuture<Struct> response) {
@@ -187,14 +186,12 @@ final class Group {
         if (leader == null) {
             return false;
         }
-        if (!members.get(leader).joining()) {
-            Member next = members.values().stream().filter(Member::joining).findFirst().orElse(null);
-            if (next == null) {
-                return false;
-            }
-            leader = next.id;
+        if (members.get(leader).joining()) {
+            return true;
         }
-        return true;
+        Optional<Member> next = members.values().stream().filter(Member::joining).findFirst();
+        next.ifPresent(member -> leader = member.id);
+        return next.isPresent();
     }
 
     /** 가장 오래 걸리는 멤버에 맞춤 */
@@ -232,19 +229,19 @@ final class Group {
         pendingSync.clear();
     }
 
-    private Set<String> findSubscribed() {
+    private Optional<Set<String>> findSubscribed() {
         if (!consumes()) {
-            return null;
+            return Optional.empty();
         }
         Set<String> topics = new HashSet<>();
         for (Member member : members.values()) {
-            List<String> names = ConsumerProtocol.topics(member.metadata(protocol));
-            if (names == null) {
-                return null;
+            Optional<List<String>> names = ConsumerProtocol.topics(member.metadata(protocol));
+            if (names.isEmpty()) {
+                return Optional.empty();
             }
-            topics.addAll(names);
+            topics.addAll(names.get());
         }
-        return topics;
+        return Optional.of(topics);
     }
 
     boolean consumes() {
@@ -253,20 +250,20 @@ final class Group {
 
     /** 모르면 소비자 그룹은 구독한다고 봄 - 읽고 있을 수 있는 토픽의 오프셋을 지우지 않게 */
     boolean subscribes(String topic) {
-        return subscribed != null ? subscribed.contains(topic) : consumes();
+        return subscribed.map(topics -> topics.contains(topic)).orElseGet(this::consumes);
     }
 
     boolean knowsSubscribed() {
-        return subscribed != null;
+        return subscribed.isPresent();
     }
 
     Map<String, Map<Integer, CommittedOffset>> offsets() {
         return offsets;
     }
 
-    /** 커밋한 적 없으면 null */
-    CommittedOffset offset(String topic, int partition) {
-        return offsets.getOrDefault(topic, Map.of()).get(partition);
+    /** 커밋한 적이 있을 때만 */
+    Optional<CommittedOffset> offset(String topic, int partition) {
+        return Optional.ofNullable(offsets.getOrDefault(topic, Map.of()).get(partition));
     }
 
     void commit(String topic, int partition, CommittedOffset offset) {

@@ -4,8 +4,8 @@
 
 그룹이 저장된 __consumer_offsets 는 기록을 풀어 그룹마다 순서대로 비교 - 멤버 번호와 시각은 브로커마다 다름
 
-비교 제외 - 토픽 번호(partition.metadata), 리더 교체 기록(leader-epoch-checkpoint, aqua-kafka 에 아직 없음),
-            첫 메시지 전의 빈 파일(aqua-kafka 는 만들지 않음), __consumer_offsets 의 기록을 배치로 묶은 자리
+비교 제외 - 토픽 번호(partition.metadata), 첫 메시지 전의 폴더(aqua-kafka 는 만들지 않음),
+            __consumer_offsets 의 기록을 배치로 묶은 자리
 """
 import pathlib
 import sys
@@ -15,19 +15,24 @@ from codec import *
 
 REAL, OURS = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 run, groups_run = sys.argv[3:5]
-SKIP = {'partition.metadata', 'leader-epoch-checkpoint'}
+SKIP = {'partition.metadata'}
 #: 배치 머리 - 시작 오프셋부터 레코드 수까지
 HEAD = struct.Struct('>qiibIhiqqqhii')
 KINDS = {SCHEMA[kind + 'Key']['apiKey']: kind for kind in ('OffsetCommit', 'GroupMetadata')}
 
 
+def unused(folder):
+    """메시지를 받은 적 없는 파티션"""
+    return all(int(log.stem) == 0 and not log.stat().st_size for log in folder.glob('*.log'))
+
+
 def files(root):
     found = {}
     for folder in root.iterdir():
-        if folder.is_dir() and run in folder.name:
+        if folder.is_dir() and run in folder.name and not unused(folder):
             found.update({f'{folder.name}/{f.name}': f.read_bytes() for f in folder.iterdir()
                           if f.name not in SKIP and not f.name.endswith('.deleted')})
-    return {name: data for name, data in found.items() if data or not name.split('/')[1].startswith('0' * 20)}
+    return found
 
 
 def points(root):

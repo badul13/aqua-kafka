@@ -10,6 +10,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
@@ -48,14 +49,14 @@ final class ProducerStates {
     /** 마지막으로 저장하거나 불러온 스냅샷의 오프셋 */
     private long savedOffset;
 
-    /** 같은 배치를 이미 저장했으면 그 기록, 아니면 null */
-    Stored duplicateOf(RecordBatch batch) {
+    /** 같은 배치를 이미 저장했으면 그 기록 */
+    Optional<Stored> duplicateOf(RecordBatch batch) {
         State state = states.get(batch.producerId());
         if (state == null || state.epoch != batch.producerEpoch()) {
-            return null;
+            return Optional.empty();
         }
         return state.batches.stream().filter(stored -> stored.baseSequence == batch.baseSequence()
-                && stored.lastSequence == batch.lastSequence()).findFirst().orElse(null);
+                && stored.lastSequence == batch.lastSequence()).findFirst();
     }
 
     /** 모르는 프로듀서의 순번은 검사하지 않음 - 비교할 기록 없음 */

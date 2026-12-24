@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -37,26 +38,26 @@ public final class Recorder {
         add(new Event.Closed(nextSeq++, System.currentTimeMillis(), connection, reason));
     }
 
-    /** @param topicNames 토픽 번호 → 이름, 모르는 번호면 null */
+    /** @param topicNames 토픽 번호 → 이름, 모르는 번호면 없음 */
     public synchronized void exchanged(int connection, long at, long nanos, RequestHeader header, Struct body,
                                        Struct result, byte[] request, byte[] response,
-                                       Function<UUID, String> topicNames) {
+                                       Function<UUID, Optional<String>> topicNames) {
         exchanges++;
         long seq = nextSeq++;
-        Event.Exchange last = last(connection, header.api());
-        boolean repeated = repeated(header.api(), result, last, request);
+        Optional<Event.Exchange> same = last(connection, header.api())
+                .filter(last -> repeated(header.api(), result, last, request));
         long line = seq;
         // 똑같은 커밋은 두 번째부터 - 처음 것은 새 소식
-        int repeats = repeated || quiet(header.api(), result) ? 1 : 0;
-        if (repeated && last.repeats() > 0) {
+        int repeats = same.isPresent() || quiet(header.api(), result) ? 1 : 0;
+        if (same.isPresent() && same.get().repeats() > 0) {
             // 앞의 것을 대신해 같은 줄에
-            recent.remove(last);
-            line = last.line();
-            repeats = last.repeats() + 1;
+            recent.remove(same.get());
+            line = same.get().line();
+            repeats = same.get().repeats() + 1;
         }
         add(new Event.Exchange(seq, line, repeats, at, connection, Event.Head.of(header), nanos, keep(request),
                 keep(response), result.firstError(), null,
-                Narration.of(header, body, result, repeated, topicNames)));
+                Narration.of(header, body, result, same.isPresent(), topicNames)));
     }
 
     /** 처음부터 새 소식이 아닌 요청 - 정상인 하트비트, 새 메시지가 없는 읽기 */
@@ -69,19 +70,19 @@ public final class Recorder {
     }
 
     /** 이 접속의 마지막 요청 - 하트비트와 커밋은 서로 섞여 오므로 같은 종류 중에서 */
-    private Event.Exchange last(int connection, Api api) {
+    private Optional<Event.Exchange> last(int connection, Api api) {
         for (Iterator<Event> it = recent.descendingIterator(); it.hasNext(); ) {
             if (it.next() instanceof Event.Exchange last && last.connection() == connection
                     && (last.head().apiKey() == api.key() || api == Api.FETCH)) {
-                return last;
+                return Optional.of(last);
             }
         }
-        return null;
+        return Optional.empty();
     }
 
     /** 가만히 있는 소비자가 몇 초마다 되풀이하는 요청 - 마지막 하나만 남겨 다른 요청이 밀려나지 않게 */
     private static boolean repeated(Api api, Struct result, Event.Exchange last, byte[] request) {
-        if (last == null || result.firstError() != 0 || last.error() != 0) {
+        if (result.firstError() != 0 || last.error() != 0) {
             return false;
         }
         return switch (api) {
@@ -137,13 +138,13 @@ public final class Recorder {
         return events;
     }
 
-    /** 밀려났거나 없으면 null */
-    synchronized Event.Exchange exchange(long seq) {
+    /** 밀려났으면 없음 */
+    synchronized Optional<Event.Exchange> exchange(long seq) {
         for (Event event : recent) {
             if (event.seq() == seq && event instanceof Event.Exchange exchange) {
-                return exchange;
+                return Optional.of(exchange);
             }
         }
-        return null;
+        return Optional.empty();
     }
 }

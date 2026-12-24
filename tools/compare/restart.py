@@ -1,13 +1,9 @@
 """
 정상 종료 후 다시 켠 두 브로커의 응답 비교 - 실행은 run.sh
 한 시간 지난 메시지는 지우는 설정으로 켜서 시간 기준 삭제도 확인
-
-비교 제외 - 리더 교체 횟수, Kafka 는 다시 켜면 리더를 새로 뽑지만 aqua-kafka 에는 아직 없음
+끄면서 물러난 리더를 켜면서 다시 뽑으므로 리더 교체 횟수도 늘어 있음
 """
-import client
 from client import *
-
-client.compare_epoch = False
 
 
 def again(name):
@@ -39,6 +35,13 @@ for offset in range(0, 126, 7):
 for ts in (-1, -2, -3, *range(2, 130, 9)):
     offsets(f'재시작 후 시각 {ts}', 9, name, (0, ts, {}))
 produce('재시작 후 이어 쓰기', 9, name, tid, (0, batch(pid=9100, epoch=0, seq=125)))
+fetch('재시작 후 쓴 것 읽기', 12, name, tid, (0, 125, 1 << 20, {}))
+offsets('재시작 후 쓴 것의 리더', 9, name, (0, -1, {}))
+for epoch in range(-1, 5):
+    epochs(f'재시작 후 교체 {epoch}', 4, name, (0, epoch, {}))
+    for offset in (0, 125, 126):
+        fetch(f'재시작 후 교체 {epoch} 에서 {offset}까지 읽음', 12, name, tid,
+              (0, offset, 1 << 20, dict(LastFetchedEpoch=epoch)))
 
 name, tid = again('offsets')
 settle(name)

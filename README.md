@@ -27,9 +27,12 @@ Kafka 브로커를 Java로 직접 구현해 **클라이언트와 브로커가 �
 - 토픽 목록과 브로커 상태는 Kafka 와 같은 형식의 `__cluster_metadata` 로그로 공유
 - 파티션 사본을 여러 브로커에 - 나머지가 리더를 따라가며 저장, 모두 받은 뒤에 `acks=all` 응답과 소비
 - 뒤처지거나 꺼진 사본은 빼고 이어가다가, 따라잡으면 다시 합류
-- 리더 교체는 아직 - 파티션의 리더가 꺼지면 돌아올 때까지 그 파티션은 사용 불가
+- 리더가 죽으면 따라잡은 사본이 이어받기 - 사본이 모두 받은 메시지는 그대로, 혼자만 받은 끝은 돌아온 옛 리더가 버림
+- 끌 때는 리더와 그룹부터 넘기고, 돌아온 브로커에게는 원래 맡던 리더를 되돌려 줌
 - 새 그룹 방식(`group.protocol=consumer`)은 아직 - 기본값인 `classic` 만
-- 같은 키의 옛 메시지를 지우는 기능(compaction) 없음 - `__consumer_offsets` 는 계속 커짐
+- 같은 키의 옛 메시지를 지우는 기능(compaction)과 메타데이터 스냅샷 없음 - `__consumer_offsets` 와 `__cluster_metadata` 는 계속 커짐
+- 마지막까지 남은 사본이 꺼지면 그 브로커가 돌아올 때까지 리더 없음 - 먼저 빠진 사본 중에서도 안전하면 뽑는 Kafka 의 규칙(ELR)은 아직
+- 모든 브로커가 컨트롤러 후보 - 브로커만 하거나 컨트롤러만 하는 구성 없음
 
 ## 빌드 / 실행
 
@@ -72,7 +75,7 @@ build/install/aqua-kafka/bin/aqua-kafka --node-id 1 --log-dir data/1 --dashboard
 kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 3 --replication-factor 3
 ```
 
-옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--default-replication-factor` `--min-insync-replicas` `--replica-lag-time-max-ms` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-topic-replication-factor` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--controller-quorum-voters` `--cluster-id` `--broker-heartbeat-interval-ms` `--broker-session-timeout-ms` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
+옵션: `--port` `--bind` `--advertised-host` `--topic` `--num-partitions` `--default-replication-factor` `--min-insync-replicas` `--replica-lag-time-max-ms` `--auto-create-topics-enable` `--offsets-topic-num-partitions` `--offsets-topic-replication-factor` `--offsets-retention-minutes` `--offsets-retention-check-interval-ms` `--group-initial-rebalance-delay-ms` `--group-min-session-timeout-ms` `--group-max-session-timeout-ms` `--group-max-size` `--node-id` `--controller-quorum-voters` `--cluster-id` `--broker-heartbeat-interval-ms` `--broker-session-timeout-ms` `--leader-imbalance-check-interval-seconds` `--log-dir` `--log-segment-bytes` `--log-roll-ms` `--log-retention-bytes` `--log-retention-ms` `--log-retention-check-interval-ms` `--dashboard-port` `--dashboard-bind` `--no-dashboard` `--help`
 
 ## 라이선스
 

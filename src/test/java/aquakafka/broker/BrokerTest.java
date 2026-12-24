@@ -25,10 +25,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 기대값은 Kafka 4.3.0 에 같은 요청을 보내 확인한 응답 */
 class BrokerTest {
@@ -56,62 +56,62 @@ class BrokerTest {
     }
 
     private static Struct topic(String name, int partitions, int replicas) {
-        return new Struct().set("Name", name).set("NumPartitions", partitions)
-                .set("ReplicationFactor", (short) replicas).set("Assignments", List.of()).set("Configs", List.of());
+        return new Struct().set(NAME, name).set(NUM_PARTITIONS, partitions)
+                .set(REPLICATION_FACTOR, (short) replicas).set(ASSIGNMENTS, List.of()).set(CONFIGS, List.of());
     }
 
     private static Struct assigned(String name, List<Map.Entry<Integer, List<Integer>>> plan) {
         List<Struct> assignments = new ArrayList<>();
-        plan.forEach(p -> assignments.add(new Struct().set("PartitionIndex", p.getKey())
-                .set("BrokerIds", p.getValue())));
-        return topic(name, -1, -1).set("Assignments", assignments);
+        plan.forEach(p -> assignments.add(new Struct().set(PARTITION_INDEX, p.getKey())
+                .set(BROKER_IDS, p.getValue())));
+        return topic(name, -1, -1).set(ASSIGNMENTS, assignments);
     }
 
     private List<Struct> create(boolean validateOnly, Struct... requested) {
         return broker.handle(new RequestHeader(Api.CREATE_TOPICS, 7, 1, ""), new Struct()
-                .set("Topics", List.of(requested)).set("ValidateOnly", validateOnly), "/127.0.0.1", positions -> { })
-                .join().structs("Topics");
+                .set(TOPICS, List.of(requested)).set(VALIDATE_ONLY, validateOnly), "/127.0.0.1", positions -> { })
+                .join().structs(TOPICS);
     }
 
     private void assertRejected(ErrorCode error, String message, Struct requested) {
         Struct result = create(false, requested).getFirst();
-        assertEquals(error, ErrorCode.of(result.int16("ErrorCode")));
-        assertEquals(message, result.string("ErrorMessage"));
+        assertEquals(error, ErrorCode.of(result.int16(ERROR_CODE)));
+        assertEquals(message, result.string(ERROR_MESSAGE));
     }
 
     private static Struct ask(String name, UUID id) {
-        return new Struct().set("Name", name).set("TopicId", id);
+        return new Struct().set(NAME, name).set(TOPIC_ID, id);
     }
 
     private static Struct metadata(Broker broker, int version, boolean create, List<Struct> requested) {
-        return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set("Topics", requested)
-                .set("AllowAutoTopicCreation", create).set("IncludeTopicAuthorizedOperations", false)
-                .set("IncludeClusterAuthorizedOperations", false), "/127.0.0.1", positions -> { }).join();
+        return broker.handle(new RequestHeader(Api.METADATA, version, 1, ""), new Struct().set(TOPICS, requested)
+                .set(ALLOW_AUTO_TOPIC_CREATION, create).set(INCLUDE_TOPIC_AUTHORIZED_OPERATIONS, false)
+                .set(INCLUDE_CLUSTER_AUTHORIZED_OPERATIONS, false), "/127.0.0.1", positions -> { }).join();
     }
 
     private static List<String> names(Struct response) {
-        return response.structs("Topics").stream().map(topic -> topic.string("Name")).toList();
+        return response.structs(TOPICS).stream().map(topic -> topic.string(NAME)).toList();
     }
 
     @Test
     void 토픽_생성과_목록() {
         Struct created = create(false, topic("orders", 3, 1)).getFirst();
-        assertEquals(0, created.int16("ErrorCode"));
-        assertEquals(3, created.int32("NumPartitions"));
-        assertEquals(3, topics.get("orders").partitions().size());
+        assertEquals(0, created.int16(ERROR_CODE));
+        assertEquals(3, created.int32(NUM_PARTITIONS));
+        assertEquals(3, topics.get("orders").orElseThrow().partitions().size());
         assertEquals(List.of("orders"), names(metadata(broker, 12, false, null)));
     }
 
     @Test
     void 기본값은_브로커_설정의_파티션_수() {
         create(false, topic("t", -1, -1));
-        assertEquals(2, topics.get("t").partitions().size());
+        assertEquals(2, topics.get("t").orElseThrow().partitions().size());
     }
 
     @Test
     void 검사만_하면_만들지_않음() {
-        assertEquals(0, create(true, topic("t", 1, 1)).getFirst().int16("ErrorCode"));
-        assertNull(topics.get("t"));
+        assertEquals(0, create(true, topic("t", 1, 1)).getFirst().int16(ERROR_CODE));
+        assertFalse(topics.contains("t"));
     }
 
     @Test
@@ -130,7 +130,7 @@ class BrokerTest {
                 + " replication factor of 3 cannot be reached because only 1 broker(s) are registered or some brokers"
                 + " have all their log directories cordoned.", topic("t", 1, 3));
         assertRejected(ErrorCode.INVALID_CONFIG, "Unknown topic config name: no.such", topic("t", 1, 1)
-                .set("Configs", List.of(new Struct().set("Name", "no.such").set("Value", "1"))));
+                .set(CONFIGS, List.of(new Struct().set(NAME, "no.such").set(VALUE, "1"))));
         assertRejected(ErrorCode.INVALID_REQUEST, "Creation of internal topic __cluster_metadata is prohibited.",
                 topic("__cluster_metadata", 1, 1));
         assertEquals(List.of("a.b"), topics.all().stream().map(Topic::name).toList());
@@ -141,7 +141,7 @@ class BrokerTest {
         try (ExecutorService threads = Executors.newFixedThreadPool(8)) {
             for (int round = 0; round < 200; round++) {
                 String name = "t" + round;
-                Callable<Integer> task = () -> create(false, topic(name, 50, 1)).getFirst().int16("ErrorCode");
+                Callable<Integer> task = () -> create(false, topic(name, 50, 1)).getFirst().int16(ERROR_CODE);
                 int created = 0;
                 for (Future<Integer> result : threads.invokeAll(Collections.nCopies(8, task))) {
                     created += result.get() == 0 ? 1 : 0;
@@ -153,16 +153,16 @@ class BrokerTest {
 
     @Test
     void 이름_길이_경계() {
-        assertNull(TopicNames.problem("x".repeat(249)));
-        assertNotNull(TopicNames.problem("x".repeat(250)));
-        assertNotNull(TopicNames.problem("한글"));
+        assertTrue(TopicNames.problem("x".repeat(249)).isEmpty());
+        assertTrue(TopicNames.problem("x".repeat(250)).isPresent());
+        assertTrue(TopicNames.problem("한글").isPresent());
     }
 
     @Test
     void 수동_배치() {
         assertEquals(0, create(false, assigned("ok", List.of(Map.entry(1, List.of(1)), Map.entry(0, List.of(1)))))
-                .getFirst().int16("ErrorCode"));
-        assertEquals(2, topics.get("ok").partitions().size());
+                .getFirst().int16(ERROR_CODE));
+        assertEquals(2, topics.get("ok").orElseThrow().partitions().size());
         assertRejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
                 "partitions should be a consecutive 0-based integer sequence",
                 assigned("t", List.of(Map.entry(0, List.of(1)), Map.entry(2, List.of(1)))));
@@ -174,27 +174,27 @@ class BrokerTest {
     @Test
     void 중복_이름은_둘_다_거절하고_나머지는_생성() {
         List<Struct> results = create(false, topic("dup", 1, 1), topic("dup", 1, 1), topic("other", 1, 1));
-        assertEquals(List.of("other", "dup"), results.stream().map(r -> r.string("Name")).toList());
-        assertNull(topics.get("dup"));
-        assertNotNull(topics.get("other"));
+        assertEquals(List.of("other", "dup"), results.stream().map(r -> r.string(NAME)).toList());
+        assertFalse(topics.contains("dup"));
+        assertTrue(topics.contains("other"));
     }
 
     @Test
     void 파티션_합계_만_개_초과는_요청_전체_거절() {
         List<Struct> results = create(false, topic("big", 10_001, 1), topic("small", 1, 1));
-        results.forEach(result -> assertEquals(ErrorCode.POLICY_VIOLATION.code(), result.int16("ErrorCode")));
-        assertNull(topics.get("small"));
+        results.forEach(result -> assertEquals(ErrorCode.POLICY_VIOLATION.code(), result.int16(ERROR_CODE)));
+        assertFalse(topics.contains("small"));
     }
 
     @Test
     void 자동_생성은_첫_응답에_없음_다음부터_있음() {
         List<Struct> request = List.of(ask("auto", Uuids.ZERO));
         assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(),
-                metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
+                metadata(broker, 12, true, request).structs(TOPICS).getFirst().int16(ERROR_CODE));
         while (!topics.contains("auto")) {
             Thread.onSpinWait();
         }
-        assertEquals(0, metadata(broker, 12, true, request).structs("Topics").getFirst().int16("ErrorCode"));
+        assertEquals(0, metadata(broker, 12, true, request).structs(TOPICS).getFirst().int16(ERROR_CODE));
     }
 
     @Test
@@ -218,21 +218,21 @@ class BrokerTest {
     @Test
     void 토픽_번호_조회는_v12_부터() {
         create(false, topic("t", 1, 1));
-        List<Struct> request = List.of(ask(null, topics.get("t").id()), ask(null, UUID.randomUUID()));
-        List<Struct> found = metadata(broker, 12, false, request).structs("Topics");
-        assertEquals("t", found.getFirst().string("Name"));
-        assertEquals(ErrorCode.UNKNOWN_TOPIC_ID.code(), found.getLast().int16("ErrorCode"));
+        List<Struct> request = List.of(ask(null, topics.get("t").orElseThrow().id()), ask(null, UUID.randomUUID()));
+        List<Struct> found = metadata(broker, 12, false, request).structs(TOPICS);
+        assertEquals("t", found.getFirst().string(NAME));
+        assertEquals(ErrorCode.UNKNOWN_TOPIC_ID.code(), found.getLast().int16(ERROR_CODE));
         assertEquals(ErrorCode.INVALID_REQUEST.code(),
-                metadata(broker, 10, false, request).structs("Topics").getFirst().int16("ErrorCode"));
+                metadata(broker, 10, false, request).structs(TOPICS).getFirst().int16(ERROR_CODE));
     }
 
     @Test
     void 모르는_ApiVersions_버전에는_자기_범위만() {
         Struct response = broker.handle(new RequestHeader(Api.API_VERSIONS, 99, 1, ""), null, "/127.0.0.1",
                 positions -> { }).join();
-        assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16("ErrorCode"));
-        assertEquals(1, response.structs("ApiKeys").size());
-        assertEquals(18, response.structs("ApiKeys").getFirst().int16("ApiKey"));
+        assertEquals(ErrorCode.UNSUPPORTED_VERSION.code(), response.int16(ERROR_CODE));
+        assertEquals(1, response.structs(API_KEYS).size());
+        assertEquals(18, response.structs(API_KEYS).getFirst().int16(API_KEY));
     }
 
     @Test

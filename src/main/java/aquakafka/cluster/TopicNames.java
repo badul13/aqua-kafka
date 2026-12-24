@@ -1,5 +1,6 @@
 package aquakafka.cluster;
 
+import java.util.Optional;
 import java.util.Set;
 
 /** 토픽 이름 규칙 - Topic.java 그대로 */
@@ -18,21 +19,26 @@ public final class TopicNames {
     private TopicNames() {
     }
 
-    /** 문제없으면 null */
-    public static String problem(String name) {
-        String reason = null;
+    /** 쓸 수 없는 이름이면 그 이유 */
+    public static Optional<String> problem(String name) {
         if (name.isEmpty()) {
-            reason = "the empty string is not allowed";
-        } else if (name.equals(".")) {
-            reason = "'.' is not allowed";
-        } else if (name.equals("..")) {
-            reason = "'..' is not allowed";
-        } else if (name.length() > MAX_LENGTH) {
-            reason = "the length of '" + name + "' is longer than the max allowed length " + MAX_LENGTH;
-        } else if (!name.chars().allMatch(TopicNames::legal)) {
-            reason = "'" + name + "' contains one or more characters other than ASCII alphanumerics, '.', '_' and '-'";
+            return invalid("the empty string is not allowed");
         }
-        return reason == null ? null : "Topic name is invalid: " + reason;
+        if (name.equals(".") || name.equals("..")) {
+            return invalid("'" + name + "' is not allowed");
+        }
+        if (name.length() > MAX_LENGTH) {
+            return invalid("the length of '" + name + "' is longer than the max allowed length " + MAX_LENGTH);
+        }
+        if (!name.chars().allMatch(TopicNames::legal)) {
+            return invalid("'" + name
+                    + "' contains one or more characters other than ASCII alphanumerics, '.', '_' and '-'");
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> invalid(String reason) {
+        return Optional.of("Topic name is invalid: " + reason);
     }
 
     private static boolean legal(int c) {

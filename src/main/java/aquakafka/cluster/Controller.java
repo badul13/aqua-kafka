@@ -1,5 +1,6 @@
 package aquakafka.cluster;
 
+import static aquakafka.protocol.FieldNames.*;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 import aquakafka.cluster.MetadataRecords.Kind;
@@ -25,9 +26,8 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
@@ -52,6 +52,17 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         void publish(ClusterImage image, long offset);
     }
 
+    /** 브로커 하나의 단계 (BrokerControlState) */
+    private enum Stage {
+        /** 준비 중 - 등록 기록을 아직 못 읽음 */
+        FENCED,
+        RUNNING,
+        /** 맡은 파티션을 넘기는 중 */
+        LEAVING,
+        /** 이제 꺼도 됨 */
+        GONE
+    }
+
     /** @param offset 이 기록까지 확정되면 응답 */
     private record Reply(long offset, Struct response, CompletableFuture<Struct> future) {
     }
@@ -70,8 +81,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
     private int term = INACTIVE;
     /** 아직 확정되지 않은 것까지 반영한 모습 - 다음 요청은 이 위에서 판단 */
     private ClusterImage planned;
-    /** 브로커마다 마지막 소식 */
-    private final Map<Integer, Long> contacts = new HashMap<>();
+    private final Sessions sessions;
     private final Deque<Reply> replies = new ArrayDeque<>();
 
     /** @param log __cluster_metadata 의 로그 */
@@ -80,15 +90,33 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         this.config = config;
         this.folder = folder;
         this.publisher = publisher;
+        sessions = new Sessions(config.sessionTimeout());
         quorum = new Quorum(new Quorum.Config(config.nodeId(), folder.clusterId(), folder.directoryId(),
                 config.voters(), config.quorum()), log, directory, this);
-        timer = BackgroundTimer.create("controller-sessions");
+        timer = BackgroundTimer.create("controller-timer");
     }
 
     public void start() {
         quorum.start();
-        long period = Math.max(1, config.sessionTimeout() / SESSION_CHECKS);
-        timer.scheduleWithFixedDelay(this::expireSessions, period, period, TimeUnit.MILLISECONDS);
+        repeat(Math.max(1, config.sessionTimeout() / SESSION_CHECKS), "브로커 확인", this::expireSessions);
+        repeat(config.balanceInterval(), "리더 되돌리기", this::balance);
+    }
+
+    /** 컨트롤러로 일하는 동안에만 */
+    private void repeat(long period, String name, Runnable task) {
+        timer.scheduleWithFixedDelay(() -> {
+            try {
+                synchronized (this) {
+                    if (term != INACTIVE) {
+                        task.run();
+                    }
+                }
+            } catch (NotLeaderException e) {
+                // 그 사이에 물러남 - 새 컨트롤러가 처리
+            } catch (RuntimeException e) {
+                System.err.printf("[aqua-kafka] %s 실패: %s%n", name, e);
+            }
+        }, period, period, TimeUnit.MILLISECONDS);
     }
 
     /** 끄기 전에 - 일하던 중이면 다음 컨트롤러를 바로 뽑게 */
@@ -98,7 +126,8 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
 
     @Override
     public void close() {
-        timer.shutdownNow();
+        // 쓰는 중에 끊으면 파일이 닫혀 버림 - 하던 것은 마저
+        timer.shutdown();
         quorum.close();
     }
 
@@ -152,9 +181,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
     public synchronized void elected(int epoch) {
         term = epoch;
         planned = image;
-        contacts.clear();
-        // 새 컨트롤러는 누가 언제 소식을 보냈는지 모름 - 지금부터 다시
-        planned.members().stream().filter(member -> !member.fenced()).forEach(member -> touch(member.id()));
+        sessions.restart(planned.members());
         moveOldTopics();
     }
 
@@ -173,10 +200,10 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
 
     /** 토픽 목록을 혼자 저장하던 때의 폴더 - 처음 한 번 옮김 */
     private void moveOldTopics() {
-        DataFolder.OldMetadata old = folder.old();
-        if (old == null) {
-            return;
-        }
+        folder.old().ifPresent(this::move);
+    }
+
+    private void move(DataFolder.OldMetadata old) {
         if (planned.topics().isEmpty()) {
             List<Integer> self = List.of(config.nodeId());
             for (DataFolder.OldTopic topic : old.topics()) {
@@ -189,11 +216,11 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
             }
         }
         write(System.currentTimeMillis(), List.of(Kind.PRODUCER_IDS.record(new Struct()
-                .set("BrokerId", config.nodeId()).set("NextProducerId",
+                .set(BROKER_ID, config.nodeId()).set(NEXT_PRODUCER_ID,
                         Math.max(old.producerIdLimit(), planned.nextProducerId())))), new Struct())
                 .thenAccept(done -> {
                     try {
-                        if (!done.has("ErrorCode")) {
+                        if (!done.has(ERROR_CODE)) {
                             folder.dropOld();
                         }
                     } catch (IOException e) {
@@ -231,116 +258,146 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         }
     }
 
-    private void touch(int broker) {
-        contacts.put(broker, System.nanoTime());
-    }
-
-    private boolean silent(int broker) {
-        Long contact = contacts.get(broker);
-        return contact == null
-                || System.nanoTime() - contact > TimeUnit.MILLISECONDS.toNanos(config.sessionTimeout());
-    }
-
     /** 브로커를 켤 때마다 (ClusterControlManager.registerBroker) */
     private synchronized CompletableFuture<Struct> register(Struct request) {
         checkActive();
-        if (!request.string("ClusterId").equals(folder.clusterId())) {
+        if (!request.string(CLUSTER_ID).equals(folder.clusterId())) {
             return completedFuture(new Struct().error(ErrorCode.INCONSISTENT_CLUSTER_ID));
         }
-        int id = request.int32("BrokerId");
-        UUID incarnation = request.uuid("IncarnationId");
-        ClusterImage.Member before = planned.member(id);
+        int id = request.int32(BROKER_ID);
+        UUID incarnation = request.uuid(INCARNATION_ID);
+        Optional<ClusterImage.Member> before = planned.member(id);
+        Optional<ClusterImage.Member> same = before.filter(member -> member.incarnation().equals(incarnation));
         // 이 브로커 자신이면 앞의 것은 확실히 꺼짐 - 데이터 폴더를 한 번에 하나만 쓰므로
-        if (before != null && !before.incarnation().equals(incarnation) && !before.leaving() && !silent(id)
-                && id != config.nodeId()) {
+        if (same.isEmpty() && id != config.nodeId() && !sessions.silent(id)
+                && before.filter(member -> !member.leaving()).isPresent()) {
             return completedFuture(new Struct().error(ErrorCode.DUPLICATE_BROKER_REGISTRATION));
         }
-        contacts.remove(id);
-        long epoch = quorum.endOffset();
-        List<Struct> endpoints = request.structs("Listeners").stream()
-                .map(one -> one.only("Name", "Host", "Port", "SecurityProtocol")).toList();
+        List<Struct> endpoints = request.structs(LISTENERS).stream()
+                .map(one -> one.only(NAME, HOST, PORT, SECURITY_PROTOCOL)).toList();
         if (endpoints.isEmpty()) {
             return completedFuture(new Struct().error(ErrorCode.INVALID_REQUEST));
         }
-        return write(List.of(Kind.REGISTER_BROKER.record(new Struct().set("BrokerId", id)
-                        .set("IncarnationId", incarnation).set("BrokerEpoch", epoch).set("EndPoints", endpoints)
-                        .set("Fenced", true))),
-                new Struct().error(ErrorCode.NONE).set("BrokerEpoch", epoch));
+        List<KeyValue> records = new ArrayList<>();
+        if (same.isEmpty()) {
+            // 껐다 켠 브로커 - 끄면서 끝을 잃었을 수 있어 다시 따라잡을 때까지 isr 에서 뺌
+            sessions.end(id);
+            records.addAll(announced(new PartitionChanges(planned).without(id)));
+        }
+        long epoch = same.map(ClusterImage.Member::epoch).orElseGet(quorum::endOffset);
+        records.add(Kind.REGISTER_BROKER.record(new Struct().set(BROKER_ID, id).set(INCARNATION_ID, incarnation)
+                .set(BROKER_EPOCH, epoch).set(END_POINTS, endpoints)
+                .set(FENCED, same.map(ClusterImage.Member::fenced).orElse(true))
+                .set(IN_CONTROLLED_SHUTDOWN, same.map(ClusterImage.Member::leaving).orElse(false))));
+        return write(records, new Struct().error(ErrorCode.NONE).set(BROKER_EPOCH, epoch));
     }
 
-    /** @return 이 등록의 요청이 아니면 거절할 코드 */
+    /** 리더를 옮긴 파티션 수를 알림 */
+    private static List<KeyValue> announced(PartitionChanges.Update update) {
+        if (update.elected() > 0) {
+            System.out.printf("[aqua-kafka] 새 리더 선출 · 파티션 %d개%n", update.elected());
+        }
+        return update.records();
+    }
+
+    /** 지금 등록된 그 브로커의 요청인지 */
     private ErrorCode checkEpoch(Struct request) {
-        ClusterImage.Member member = planned.member(request.int32("BrokerId"));
-        return member == null ? ErrorCode.BROKER_ID_NOT_REGISTERED
-                : member.epoch() != request.int64("BrokerEpoch") ? ErrorCode.STALE_BROKER_EPOCH : null;
+        return planned.member(request.int32(BROKER_ID)).map(member ->
+                        member.epoch() == request.int64(BROKER_EPOCH) ? ErrorCode.NONE : ErrorCode.STALE_BROKER_EPOCH)
+                .orElse(ErrorCode.BROKER_ID_NOT_REGISTERED);
     }
 
     /** 살아 있다는 소식 - 자기 등록까지 따라온 브로커는 켜진 것으로 (processBrokerHeartbeat) */
     private synchronized CompletableFuture<Struct> heartbeat(Struct request) {
         checkActive();
         ErrorCode problem = checkEpoch(request);
-        if (problem != null) {
+        if (problem != ErrorCode.NONE) {
             return completedFuture(new Struct().error(problem));
         }
-        ClusterImage.Member member = planned.member(request.int32("BrokerId"));
-        touch(member.id());
-        boolean caughtUp = request.int64("CurrentMetadataOffset") >= member.epoch();
-        boolean leave = request.bool("WantShutDown");
-        boolean fence = leave || request.bool("WantFence") || member.fenced() && !caughtUp;
-        Struct response = new Struct().error(ErrorCode.NONE).set("IsCaughtUp", caughtUp).set("IsFenced", fence)
-                .set("ShouldShutDown", leave);
-        if (leave) {
-            contacts.remove(member.id());
+        ClusterImage.Member member = planned.member(request.int32(BROKER_ID)).orElseThrow();
+        sessions.touch(member.id(), request.int64(CURRENT_METADATA_OFFSET));
+        boolean caughtUp = request.int64(CURRENT_METADATA_OFFSET) >= member.epoch();
+        Stage next = next(member, caughtUp, request.bool(WANT_FENCE), request.bool(WANT_SHUT_DOWN));
+        CompletableFuture<Struct> response = write(records(member, next), new Struct().error(ErrorCode.NONE)
+                .set(IS_CAUGHT_UP, caughtUp).set(IS_FENCED, next == Stage.FENCED || next == Stage.GONE)
+                .set(SHOULD_SHUT_DOWN, next == Stage.GONE));
+        switch (next) {
+            case LEAVING -> sessions.handOver(member.id(), quorum.endOffset() - 1);
+            case GONE -> sessions.end(member.id());
+            case FENCED, RUNNING -> { }
         }
-        if (fence == member.fenced()) {
-            return completedFuture(response);
-        }
-        System.out.printf("[aqua-kafka] 브로커 %d %s%n", member.id(), fence ? "종료" : "참여");
-        return write(List.of(fenced(member, fence)), response);
+        return response;
     }
 
-    private static KeyValue fenced(ClusterImage.Member member, boolean fenced) {
-        return Kind.BROKER_REGISTRATION_CHANGE.record(new Struct().set("BrokerId", member.id())
-                .set("BrokerEpoch", member.epoch())
-                .set("Fenced", fenced ? MetadataRecords.ON : MetadataRecords.OFF));
+    /** 끄는 중이면 맡은 파티션이 없고 나머지 브로커도 모두 알 때까지 기다리게 (calculateNextBrokerState) */
+    private Stage next(ClusterImage.Member member, boolean caughtUp, boolean wantFence, boolean wantLeave) {
+        if (member.fenced() || wantFence) {
+            return wantLeave ? Stage.GONE : caughtUp && !wantFence ? Stage.RUNNING : Stage.FENCED;
+        }
+        if (!wantLeave && !member.leaving()) {
+            return Stage.RUNNING;
+        }
+        return planned.leads(member.id())
+                || member.leaving() && !sessions.handedOver(member.id(), planned.members())
+                ? Stage.LEAVING : Stage.GONE;
+    }
+
+    /** 다음 단계로 바꾸는 기록 - 그대로면 빈 목록 */
+    private List<KeyValue> records(ClusterImage.Member member, Stage next) {
+        boolean same = switch (next) {
+            case FENCED, GONE -> member.fenced();
+            case RUNNING -> !member.fenced();
+            case LEAVING -> member.leaving();
+        };
+        if (same) {
+            return List.of();
+        }
+        System.out.printf("[aqua-kafka] 브로커 %d %s%n", member.id(), switch (next) {
+            case FENCED -> "제외";
+            case RUNNING -> "참여";
+            case LEAVING -> "종료 준비";
+            case GONE -> "종료";
+        });
+        PartitionChanges changes = new PartitionChanges(planned);
+        return announced(switch (next) {
+            case FENCED, GONE -> changes.fence(member);
+            case RUNNING -> changes.unfence(member);
+            case LEAVING -> changes.leave(member);
+        });
     }
 
     /** 소식이 끊긴 브로커를 제외 (maybeFenceStaleBroker) */
-    private synchronized void expireSessions() {
-        try {
-            if (term == INACTIVE) {
-                return;
+    private void expireSessions() {
+        for (ClusterImage.Member member : List.copyOf(planned.members())) {
+            if (!member.fenced() && sessions.silent(member.id())) {
+                System.out.printf("[aqua-kafka] 브로커 %d 응답 없음 · 클러스터에서 제외%n", member.id());
+                write(announced(new PartitionChanges(planned).fence(member)), new Struct());
+                sessions.end(member.id());
             }
-            for (ClusterImage.Member member : List.copyOf(planned.members())) {
-                if (!member.fenced() && silent(member.id())) {
-                    System.out.printf("[aqua-kafka] 브로커 %d 응답 없음 · 클러스터에서 제외%n", member.id());
-                    write(List.of(fenced(member, true)), new Struct());
-                }
-            }
-        } catch (NotLeaderException e) {
-            // 그 사이에 물러남 - 새 컨트롤러가 처리
-        } catch (RuntimeException e) {
-            System.err.println("[aqua-kafka] 브로커 확인 실패: " + e);
         }
+    }
+
+    private void balance() {
+        write(announced(new PartitionChanges(planned).balance()), new Struct());
     }
 
     private synchronized CompletableFuture<Struct> allocateProducerIds(Struct request) {
         checkActive();
         ErrorCode problem = checkEpoch(request);
-        if (problem != null) {
+        if (problem != ErrorCode.NONE) {
             return completedFuture(new Struct().error(problem));
         }
         long start = planned.nextProducerId();
-        return write(List.of(Kind.PRODUCER_IDS.record(request.only("BrokerId", "BrokerEpoch")
-                        .set("NextProducerId", start + PRODUCER_ID_BLOCK))),
-                new Struct().error(ErrorCode.NONE).set("ProducerIdStart", start)
-                        .set("ProducerIdLen", PRODUCER_ID_BLOCK));
+        return write(List.of(Kind.PRODUCER_IDS.record(request.only(BROKER_ID, BROKER_EPOCH)
+                        .set(NEXT_PRODUCER_ID, start + PRODUCER_ID_BLOCK))),
+                new Struct().error(ErrorCode.NONE).set(PRODUCER_ID_START, start)
+                        .set(PRODUCER_ID_LEN, PRODUCER_ID_BLOCK));
     }
 
     private synchronized CompletableFuture<Struct> alterPartition(Struct request) {
         checkActive();
         ErrorCode problem = checkEpoch(request);
-        if (problem != null) {
+        if (problem != ErrorCode.NONE) {
             return completedFuture(new Struct().error(problem));
         }
         PartitionChanges.Plan plan = new PartitionChanges(planned).alterIsr(request);
@@ -359,7 +416,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         RequestHeader header;
         Struct body;
         try {
-            ByteBuffer in = envelope.bytes("RequestData").duplicate();
+            ByteBuffer in = envelope.bytes(REQUEST_DATA).duplicate();
             header = RequestHeader.read(in, Spans.NONE);
             if (header.api() != Api.CREATE_TOPICS) {
                 return completedFuture(new Struct().error(ErrorCode.INVALID_REQUEST));
@@ -369,13 +426,13 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
             return completedFuture(new Struct().error(ErrorCode.INVALID_REQUEST));
         }
         return createTopics(body).thenApply(result -> {
-            if (result.has("ErrorCode")) {
+            if (result.has(ERROR_CODE)) {
                 return result;
             }
             // 전체 길이 4바이트는 빼고
             byte[] framed = header.response(result);
             return new Struct().error(ErrorCode.NONE)
-                    .set("ResponseData", ByteBuffer.wrap(framed, 4, framed.length - 4).slice());
+                    .set(RESPONSE_DATA, ByteBuffer.wrap(framed, 4, framed.length - 4).slice());
         });
     }
 }

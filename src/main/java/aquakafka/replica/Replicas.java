@@ -71,23 +71,20 @@ public final class Replicas implements AutoCloseable {
         if (closed) {
             return;
         }
-        Map<Integer, List<Replica>> byLeader = new HashMap<>();
+        Map<ClusterImage.Member, List<Replica>> byLeader = new HashMap<>();
         for (Replica replica : all) {
-            int leader = replica.leader();
-            if (cluster.alive(leader)) {
-                byLeader.computeIfAbsent(leader, same -> new ArrayList<>()).add(replica);
-            }
+            cluster.member(replica.leader()).filter(ClusterImage.Member::alive).ifPresent(leader ->
+                    byLeader.computeIfAbsent(leader, same -> new ArrayList<>()).add(replica));
         }
-        fetchers.entrySet().removeIf(entry -> {
-            boolean gone = !byLeader.containsKey(entry.getKey())
-                    || !entry.getValue().serves(cluster.member(entry.getKey()));
+        fetchers.values().removeIf(fetcher -> {
+            boolean gone = byLeader.keySet().stream().noneMatch(fetcher::serves);
             if (gone) {
-                entry.getValue().close();
+                fetcher.close();
             }
             return gone;
         });
-        byLeader.forEach((leader, replicas) -> fetchers.computeIfAbsent(leader, same ->
-                new Fetcher(nodeId, config, brokerEpoch, cluster.member(leader))).assign(replicas));
+        byLeader.forEach((leader, replicas) -> fetchers.computeIfAbsent(leader.id(), same ->
+                new Fetcher(nodeId, config, brokerEpoch, leader)).assign(replicas));
     }
 
     @Override

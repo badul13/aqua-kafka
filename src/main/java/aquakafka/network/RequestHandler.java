@@ -1,5 +1,7 @@
 package aquakafka.network;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.broker.Broker;
 import aquakafka.observe.Recorder;
 import aquakafka.protocol.Api;
@@ -39,9 +41,10 @@ final class RequestHandler implements Runnable {
             broker.handle(request.header(), request.body(), request.connection().host,
                             positions -> request.connection().reads.asked(positions, System.nanoTime()))
                     .thenAccept(result -> respond(request, result))
-                    .exceptionally(e -> {
-                        fail(request, e);
-                        return null;
+                    .whenComplete((done, e) -> {
+                        if (e != null) {
+                            fail(request, e);
+                        }
                     });
         } catch (RuntimeException | OutOfMemoryError e) {
             fail(request, e);
@@ -52,7 +55,7 @@ final class RequestHandler implements Runnable {
     private void respond(Request request, Struct result) {
         if (request.header().api() == Api.JOIN_GROUP) {
             // 번호 없이 바로 참가하는 고정 멤버와 옛 버전
-            request.connection().member = result.string("MemberId");
+            request.connection().member = result.string(MEMBER_ID);
         }
         boolean expected = Broker.expectsResponse(request.header(), request.body());
         byte[] response = expected ? request.header().response(result) : NO_RESPONSE;
@@ -62,12 +65,15 @@ final class RequestHandler implements Runnable {
                     request.header(), request.body(), result, request.frame(), response, broker.topics()::nameOf);
         }
         // 응답을 안 기다리는 클라이언트에게 실패를 알리는 방법은 접속 종료뿐
-        boolean silentFailure = !expected && result.firstError() != 0;
-        request.processor().respond(request.connection(), silentFailure ? null : response);
+        if (!expected && result.firstError() != 0) {
+            request.processor().drop(request.connection());
+        } else {
+            request.processor().respond(request.connection(), response);
+        }
     }
 
     private static void fail(Request request, Throwable e) {
         System.err.println("[aqua-kafka] 요청 처리 실패: " + e);
-        request.processor().respond(request.connection(), null);
+        request.processor().drop(request.connection());
     }
 }

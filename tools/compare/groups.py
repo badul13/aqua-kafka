@@ -679,15 +679,19 @@ def compare(jobs, topics):
                 check(f'[{scenario.__name__} {v}] ' + (a[0] if a[0] == b[0] else f'{a[0]} / {b[0]}'), a[1], b[1])
 
 
+def loaded(port):
+    """저장된 그룹을 다 불러올 때까지 - 그동안의 요청은 거절"""
+    while call(port, 'FindCoordinator', 0, dict(Key='a'))['ErrorCode'] or call(port, 'ListGroups', 5, {})['ErrorCode']:
+        time.sleep(0.2)
+
+
 def main():
     only = sys.argv[4:]
     # 저장할 토픽이 없던 브로커의 첫 응답 - 다시 물으면 있음
     first = [call(port, 'FindCoordinator', 4, dict(KeyType=0, CoordinatorKeys=['a', 'b'])) for port in (REAL, OURS)]
     check('FindCoordinator 첫 응답', *map(mask, first))
     for port in (REAL, OURS):
-        while call(port, 'FindCoordinator', 0, dict(Key='a'))['ErrorCode'] == 15 or call(
-                port, 'Heartbeat', 0, dict(GroupId=T('ready'), MemberId='x'))['ErrorCode'] in (14, 15, 16):
-            time.sleep(0.2)
+        loaded(port)
     compare([(scenario, v) for scenario, versions in SCENARIOS for v in versions
              if not only or scenario.__name__ in only or f'{scenario.__name__}{v}' in only],
             {T(name): create(T(name), 3) for name in ('g', 'g2')})

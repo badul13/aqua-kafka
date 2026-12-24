@@ -58,7 +58,7 @@ public final class Dissection {
     public static Result response(int apiKey, int version, byte[] frame) {
         ByteBuffer in = ByteBuffer.wrap(frame);
         Spans spans = new Spans();
-        Api api = Api.of(apiKey);
+        Api api = Api.of(apiKey).orElseThrow();
         int headerEnd = frame.length;
         try {
             size(in, spans);

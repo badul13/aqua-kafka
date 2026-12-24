@@ -1,5 +1,7 @@
 package aquakafka.raft;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.Api;
 import aquakafka.protocol.Struct;
 
@@ -31,7 +33,8 @@ final class Canvass {
         BlockingQueue<Optional<Struct>> answers = new LinkedBlockingQueue<>();
         for (int id : peers.ids()) {
             peers.ask(id, Api.VOTE, request.apply(id), timeout)
-                    .handle((answer, e) -> answers.add(Optional.ofNullable(answer).map(QuorumMessages::partition)));
+                    .handle((answer, e) -> answers.add(Optional.ofNullable(answer)
+                            .flatMap(QuorumMessages::partition)));
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
         int needed = (peers.ids().size() + 1) / 2;
@@ -41,10 +44,10 @@ final class Canvass {
                 continue;
             }
             Struct vote = answer.get();
-            if (learn.test(vote.int32("LeaderEpoch"), vote.int32("LeaderId"))) {
+            if (learn.test(vote.int32(LEADER_EPOCH), vote.int32(LEADER_ID))) {
                 return false;
             }
-            if (vote.bool("VoteGranted")) {
+            if (vote.bool(VOTE_GRANTED)) {
                 needed--;
             }
         }

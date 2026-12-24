@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -24,10 +25,6 @@ final class Segment implements AutoCloseable {
     /** 지우기로 한 파일 - 읽던 요청이 끝날 때까지 이름만 바꿔 둠 */
     static final String DELETED = ".deleted";
     static final List<String> SUFFIXES = List.of(LOG, Index.Kind.OFFSET.suffix, Index.Kind.TIME.suffix);
-
-    /** @param size 배치 전체의 크기 */
-    record Found(int position, int size) {
-    }
 
     /** @param offset 그 시각이 든 배치의 마지막 오프셋 */
     record Latest(long timestamp, long offset) {
@@ -224,10 +221,11 @@ final class Segment implements AutoCloseable {
         size = 0;
         long next = baseOffset;
         try (DataInputStream in = input(0)) {
-            for (RecordBatch batch = readWhole(in, before); batch != null && batch.baseOffset() == next;
-                 batch = readWhole(in, before - size)) {
-                track(batch);
-                next = batch.lastOffset() + 1;
+            Optional<RecordBatch> batch = readWhole(in, next, before);
+            while (batch.isPresent()) {
+                track(batch.get());
+                next = batch.get().lastOffset() + 1;
+                batch = readWhole(in, next, before - size);
             }
         }
         sinceIndexed = 0;
@@ -235,34 +233,33 @@ final class Segment implements AutoCloseable {
         return before - size;
     }
 
-    /** @return 파일이 끝났거나 온전한 배치가 아니면 null */
-    private static RecordBatch readWhole(DataInputStream in, int left) throws IOException {
+    /** offset 부터 시작하는 온전한 배치 - 파일이 끝났거나 깨졌으면 없음 */
+    private static Optional<RecordBatch> readWhole(DataInputStream in, long offset, int left) throws IOException {
         try {
             long baseOffset = in.readLong();
             int length = in.readInt();
             if (length < BatchFormat.HEADER_SIZE - BatchFormat.PREFIX_SIZE
                     || length > left - BatchFormat.PREFIX_SIZE) {
-                return null;
+                return Optional.empty();
             }
             ByteBuffer buffer = ByteBuffer.allocate(BatchFormat.PREFIX_SIZE + length).putLong(baseOffset)
                     .putInt(length);
             in.readFully(buffer.array(), BatchFormat.PREFIX_SIZE, length);
-            RecordBatch batch = new RecordBatch(buffer);
-            return batch.magic() == RecordBatch.MAGIC && batch.intact() && batch.lastOffsetDelta() >= 0 ? batch
-                    : null;
+            return Optional.of(new RecordBatch(buffer)).filter(batch -> batch.baseOffset() == offset
+                    && batch.magic() == RecordBatch.MAGIC && batch.intact() && batch.lastOffsetDelta() >= 0);
         } catch (EOFException e) {
-            return null;
+            return Optional.empty();
         }
     }
 
     /** offset 이 든 배치부터 끝까지 머리만 차례로 */
     void headers(long offset, Consumer<RecordBatch> visitor) throws IOException {
-        Found start = find(offset);
-        if (start == null) {
+        Optional<Segments.Place> start = find(offset);
+        if (start.isEmpty()) {
             return;
         }
-        try (DataInputStream in = input(start.position)) {
-            for (int position = start.position; position < size; ) {
+        try (DataInputStream in = input(start.get().position())) {
+            for (int position = start.get().position(); position < size; ) {
                 byte[] header = new byte[BatchFormat.HEADER_SIZE];
                 in.readFully(header);
                 RecordBatch batch = checked(new RecordBatch(ByteBuffer.wrap(header)), position);
@@ -284,59 +281,62 @@ final class Segment implements AutoCloseable {
         }
     }
 
-    /** offset 이 든 배치 - 뒤쪽이 비어 있으면 그다음 배치, 이 파일에 없으면 null */
-    Found find(long offset) throws IOException {
+    /** offset 이 든 배치 - 뒤쪽이 비어 있으면 그다음 배치, 이 파일에 없으면 없음 */
+    Optional<Segments.Place> find(long offset) throws IOException {
         int end = size;
         for (int position = (int) offsets.floor(offset).value(); position < end; ) {
             RecordBatch batch = header(position);
             if (batch.lastOffset() >= offset) {
-                return new Found(position, batch.size());
+                return Optional.of(new Segments.Place(this, position, batch.size()));
             }
             position += batch.size();
         }
-        return null;
+        return Optional.empty();
     }
 
-    /** 시각이 timestamp 이상인 첫 메시지 - 없으면 null */
-    PartitionLog.TimestampOffset firstSince(long timestamp) throws IOException {
+    /** 시각이 timestamp 이상인 첫 메시지 */
+    Optional<PartitionLog.TimestampOffset> firstSince(long timestamp) throws IOException {
         return firstSince(timestamp, (int) offsets.floor(times.floor(timestamp).value()).value());
     }
 
-    /** 가장 늦은 시각의 메시지 - 비어 있으면 null */
-    PartitionLog.TimestampOffset latestMessage() throws IOException {
+    /** 가장 늦은 시각의 메시지 */
+    Optional<PartitionLog.TimestampOffset> latestMessage() throws IOException {
         Latest latest = this.latest;
         return firstSince(latest.timestamp, (int) offsets.floor(latest.offset).value());
     }
 
-    private PartitionLog.TimestampOffset firstSince(long timestamp, int from) throws IOException {
+    private Optional<PartitionLog.TimestampOffset> firstSince(long timestamp, int from) throws IOException {
         int end = size;
         for (int position = from; position < end; ) {
             RecordBatch batch = header(position);
             if (batch.maxTimestamp() >= timestamp) {
-                PartitionLog.TimestampOffset found = firstIn(new RecordBatch(read(position, batch.size())), timestamp);
-                if (found != null) {
+                Optional<PartitionLog.TimestampOffset> found =
+                        firstIn(new RecordBatch(read(position, batch.size())), timestamp);
+                if (found.isPresent()) {
                     return found;
                 }
             }
             position += batch.size();
         }
-        return null;
+        return Optional.empty();
     }
 
-    private static PartitionLog.TimestampOffset firstIn(RecordBatch batch, long timestamp) throws IOException {
+    private static Optional<PartitionLog.TimestampOffset> firstIn(RecordBatch batch, long timestamp)
+            throws IOException {
         if (!batch.compression().readable()) {
             // 풀 수 없는 압축 - 배치의 처음으로, 찾는 메시지를 지나치지 않게
-            return new PartitionLog.TimestampOffset(batch.baseTimestamp(), batch.baseOffset(), batch.leaderEpoch());
+            return Optional.of(new PartitionLog.TimestampOffset(batch.baseTimestamp(), batch.baseOffset(),
+                    batch.leaderEpoch()));
         }
         try (RecordReader records = new RecordReader(batch)) {
             while (records.next()) {
                 if (records.timestamp() >= timestamp) {
-                    return new PartitionLog.TimestampOffset(records.timestamp(),
-                            batch.baseOffset() + records.offsetDelta(), batch.leaderEpoch());
+                    return Optional.of(new PartitionLog.TimestampOffset(records.timestamp(),
+                            batch.baseOffset() + records.offsetDelta(), batch.leaderEpoch()));
                 }
             }
         }
-        return null;
+        return Optional.empty();
     }
 
     private RecordBatch header(int position) throws IOException {
@@ -367,11 +367,11 @@ final class Segment implements AutoCloseable {
      * @return 다음 메시지가 받을 오프셋
      */
     long truncate(long offset) throws IOException {
-        Found first = find(offset);
-        if (first != null) {
+        Optional<Segments.Place> first = find(offset);
+        if (first.isPresent()) {
             offsets.truncate(offset);
             times.truncate(offset);
-            size = first.position;
+            size = first.get().position();
             log.truncate(size);
             modifiedAt = System.currentTimeMillis();
         }

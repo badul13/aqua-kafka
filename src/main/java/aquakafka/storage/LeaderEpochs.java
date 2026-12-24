@@ -9,7 +9,7 @@ import java.util.TreeMap;
 
 /**
  * 리더가 바뀐 횟수(epoch)마다 첫 메시지의 오프셋 - 사본끼리 어디까지 같은지 찾는 기준 (LeaderEpochFileCache)
- * 바뀔 때마다 leader-epoch-checkpoint 에 저장
+ * 바뀔 때마다 leader-epoch-checkpoint 에 저장 - 첫 메시지 전에는 폴더가 없어 기억만
  */
 final class LeaderEpochs {
 
@@ -72,18 +72,19 @@ final class LeaderEpochs {
     /**
      * asked 이하의 가장 큰 횟수와 그 끝 (endOffsetFor)
      *
+     * @param asked  -1 이면 모름, 기록보다 앞선 횟수면 남은 첫 메시지까지는 같다고 봄
      * @param logEnd 마지막 횟수의 끝
      */
     synchronized PartitionLog.EpochEnd endOf(int asked, long logEnd) {
-        if (asked < 0 || starts.isEmpty() || asked > starts.lastKey()) {
+        if (asked == -1 || starts.isEmpty() || asked > starts.lastKey()) {
             return PartitionLog.EpochEnd.UNKNOWN;
         }
         if (asked == starts.lastKey()) {
             return new PartitionLog.EpochEnd(asked, logEnd);
         }
         long next = starts.higherEntry(asked).getValue();
-        Integer known = starts.floorKey(asked);
-        return new PartitionLog.EpochEnd(known == null ? asked : known, next);
+        boolean older = asked < starts.firstKey();
+        return new PartitionLog.EpochEnd(older ? asked : starts.floorKey(asked), next);
     }
 
     /** offset 부터 뒤를 잘라 낸 로그에 맞춤 */
@@ -108,11 +109,13 @@ final class LeaderEpochs {
         save();
     }
 
-    private void save() throws IOException {
+    synchronized void save() throws IOException {
+        if (!Files.isDirectory(directory)) {
+            return;
+        }
         StringBuilder out = new StringBuilder().append(CHECKPOINT_VERSION).append('\n').append(starts.size())
                 .append('\n');
         starts.forEach((epoch, start) -> out.append(epoch).append(' ').append(start).append('\n'));
-        Files.createDirectories(directory);
         Disk.replace(directory.resolve(CHECKPOINT), out.toString().getBytes(StandardCharsets.UTF_8));
     }
 }

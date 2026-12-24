@@ -1,16 +1,9 @@
 package aquakafka.cluster;
 
 import static aquakafka.protocol.Field.array;
-import static aquakafka.protocol.Field.arrayOf;
 import static aquakafka.protocol.Field.field;
-import static aquakafka.protocol.Type.BOOL;
-import static aquakafka.protocol.Type.INT16;
-import static aquakafka.protocol.Type.INT32;
-import static aquakafka.protocol.Type.INT64;
-import static aquakafka.protocol.Type.INT8;
-import static aquakafka.protocol.Type.STRING;
-import static aquakafka.protocol.Type.UINT16;
-import static aquakafka.protocol.Type.UUID;
+import static aquakafka.protocol.Field.uint16;
+import static aquakafka.protocol.FieldNames.*;
 
 import aquakafka.protocol.ByteWriter;
 import aquakafka.protocol.Codec;
@@ -31,60 +24,60 @@ final class MetadataRecords {
 
     enum Kind {
         REGISTER_BROKER(0, 1, Schema.of("RegisterBrokerRecord", "0+",
-                field("BrokerId", INT32, "0+"),
-                field("IncarnationId", UUID, "0+"),
-                field("BrokerEpoch", INT64, "0+"),
-                array("EndPoints", "0+",
-                        field("Name", STRING, "0+"),
-                        field("Host", STRING, "0+"),
-                        field("Port", UINT16, "0+"),
-                        field("SecurityProtocol", INT16, "0+")),
-                array("Features", "0+",
-                        field("Name", STRING, "0+"),
-                        field("MinSupportedVersion", INT16, "0+"),
-                        field("MaxSupportedVersion", INT16, "0+")),
-                field("Rack", STRING, "0+").nullable("0+").fallback(null),
-                field("Fenced", BOOL, "0+").fallback(true),
-                field("InControlledShutdown", BOOL, "1+"))),
+                field(BROKER_ID, "0+"),
+                field(INCARNATION_ID, "0+"),
+                field(BROKER_EPOCH, "0+"),
+                array(END_POINTS, "0+",
+                        field(NAME, "0+"),
+                        field(HOST, "0+"),
+                        uint16(PORT, "0+"),
+                        field(SECURITY_PROTOCOL, "0+")),
+                array(FEATURES, "0+",
+                        field(NAME, "0+"),
+                        field(MIN_SUPPORTED_VERSION, "0+"),
+                        field(MAX_SUPPORTED_VERSION, "0+")),
+                field(RACK, "0+").nullable("0+").fallback(null),
+                field(FENCED, "0+").fallback(true),
+                field(IN_CONTROLLED_SHUTDOWN, "1+"))),
 
         TOPIC(2, 0, Schema.of("TopicRecord", "0+",
-                field("Name", STRING, "0+"),
-                field("TopicId", UUID, "0+"))),
+                field(NAME, "0+"),
+                field(TOPIC_ID, "0+"))),
 
         PARTITION(3, 0, Schema.of("PartitionRecord", "0+",
-                field("PartitionId", INT32, "0+").fallback(-1),
-                field("TopicId", UUID, "0+"),
-                arrayOf("Replicas", INT32, "0+"),
-                arrayOf("Isr", INT32, "0+"),
-                arrayOf("RemovingReplicas", INT32, "0+"),
-                arrayOf("AddingReplicas", INT32, "0+"),
-                field("Leader", INT32, "0+").fallback(-1),
-                field("LeaderRecoveryState", INT8, "0+").tagged(0),
-                field("LeaderEpoch", INT32, "0+").fallback(-1),
-                field("PartitionEpoch", INT32, "0+").fallback(-1))),
+                field(PARTITION_ID, "0+").fallback(-1),
+                field(TOPIC_ID, "0+"),
+                field(REPLICAS, "0+"),
+                field(ISR, "0+"),
+                field(REMOVING_REPLICAS, "0+"),
+                field(ADDING_REPLICAS, "0+"),
+                field(LEADER, "0+").fallback(-1),
+                field(LEADER_RECOVERY_STATE, "0+").tagged(0),
+                field(LEADER_EPOCH, "0+").fallback(-1),
+                field(PARTITION_EPOCH, "0+").fallback(-1))),
 
         /** 바뀐 것만 - Leader 가 -2 면 리더는 그대로 */
         PARTITION_CHANGE(5, 0, Schema.of("PartitionChangeRecord", "0+",
-                field("PartitionId", INT32, "0+").fallback(-1),
-                field("TopicId", UUID, "0+"),
-                arrayOf("Isr", INT32, "0+").nullable("0+").fallback(null).tagged(0),
-                field("Leader", INT32, "0+").fallback(-2).tagged(1),
-                arrayOf("Replicas", INT32, "0+").nullable("0+").fallback(null).tagged(2),
-                arrayOf("RemovingReplicas", INT32, "0+").nullable("0+").fallback(null).tagged(3),
-                arrayOf("AddingReplicas", INT32, "0+").nullable("0+").fallback(null).tagged(4),
-                field("LeaderRecoveryState", INT8, "0+").fallback((byte) -1).tagged(5))),
+                field(PARTITION_ID, "0+").fallback(-1),
+                field(TOPIC_ID, "0+"),
+                field(ISR, "0+").nullable("0+").fallback(null).tagged(0),
+                field(LEADER, "0+").fallback(-2).tagged(1),
+                field(REPLICAS, "0+").nullable("0+").fallback(null).tagged(2),
+                field(REMOVING_REPLICAS, "0+").nullable("0+").fallback(null).tagged(3),
+                field(ADDING_REPLICAS, "0+").nullable("0+").fallback(null).tagged(4),
+                field(LEADER_RECOVERY_STATE, "0+").fallback((byte) -1).tagged(5))),
 
         PRODUCER_IDS(15, 0, Schema.of("ProducerIdsRecord", "0+",
-                field("BrokerId", INT32, "0+"),
-                field("BrokerEpoch", INT64, "0+").fallback(-1L),
-                field("NextProducerId", INT64, "0+"))),
+                field(BROKER_ID, "0+"),
+                field(BROKER_EPOCH, "0+").fallback(-1L),
+                field(NEXT_PRODUCER_ID, "0+"))),
 
         /** 1 이면 켜짐, -1 이면 꺼짐, 0 이면 그대로 */
         BROKER_REGISTRATION_CHANGE(17, 1, Schema.of("BrokerRegistrationChangeRecord", "0+",
-                field("BrokerId", INT32, "0+"),
-                field("BrokerEpoch", INT64, "0+"),
-                field("Fenced", INT8, "0+").tagged(0),
-                field("InControlledShutdown", INT8, "1+").tagged(1)));
+                field(BROKER_ID, "0+"),
+                field(BROKER_EPOCH, "0+"),
+                field(FENCED_CHANGE, "0+").tagged(0),
+                field(IN_CONTROLLED_SHUTDOWN_CHANGE, "1+").tagged(1)));
 
         private final int key;
         private final int version;

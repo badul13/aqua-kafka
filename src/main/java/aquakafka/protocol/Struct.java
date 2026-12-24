@@ -1,113 +1,112 @@
 package aquakafka.protocol;
 
+import static aquakafka.protocol.FieldNames.ERROR_CODE;
+
 import java.nio.ByteBuffer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
-/** 메시지 값 - 필드 이름 → 값, 넣지 않은 필드는 쓸 때 기본값 */
+/**
+ * 메시지 값 - 필드 → 값, 넣지 않은 필드는 쓸 때 기본값
+ * 정의에서 null 을 허용한 필드는 값도 null
+ */
 public final class Struct {
 
-    private final Map<String, Object> values = new LinkedHashMap<>();
+    private final Map<FieldName<?>, Object> values = new LinkedHashMap<>();
 
-    public Struct set(String name, Object value) {
+    public <T> Struct set(FieldName<T> name, T value) {
         values.put(name, value);
         return this;
     }
 
-    /** 이름을 고른 필드만 옮긴 새 값 - 없는 필드는 생략 */
-    public Struct only(String... names) {
+    /** 고른 필드만 옮긴 새 값 - 없는 필드는 생략 */
+    public Struct only(FieldName<?>... names) {
         Struct copy = new Struct();
-        for (String name : names) {
+        for (FieldName<?> name : names) {
             if (has(name)) {
-                copy.set(name, get(name));
+                copy.values.put(name, values.get(name));
             }
         }
         return copy;
     }
 
     public Struct error(ErrorCode error) {
-        return set("ErrorCode", error.code());
+        return set(ERROR_CODE, error.code());
     }
 
-    public boolean has(String name) {
+    public boolean has(FieldName<?> name) {
         return values.containsKey(name);
     }
 
-    Object get(String name) {
-        return values.get(name);
+    @SuppressWarnings("unchecked")
+    <T> T get(FieldName<T> name) {
+        return (T) values.get(name);
     }
 
-    Iterable<String> names() {
+    Set<FieldName<?>> names() {
         return values.keySet();
     }
 
-    public String string(String name) {
-        return (String) values.get(name);
+    public String string(FieldName<String> name) {
+        return get(name);
     }
 
-    public boolean bool(String name) {
-        return (Boolean) values.get(name);
+    public boolean bool(FieldName<Boolean> name) {
+        return get(name);
     }
 
-    public int int16(String name) {
-        return (Short) values.get(name);
+    public int int8(FieldName<Byte> name) {
+        return get(name);
     }
 
-    public int int32(String name) {
-        return (Integer) values.get(name);
+    public int int16(FieldName<Short> name) {
+        return get(name);
     }
 
-    public long int64(String name) {
-        return (Long) values.get(name);
+    public int int32(FieldName<Integer> name) {
+        return get(name);
     }
 
-    public int int8(String name) {
-        return (Byte) values.get(name);
-    }
-
-    /** 레코드 배치들의 바이트 - 요청 버퍼를 그대로 가리킴 */
-    public ByteBuffer records(String name) {
-        return (ByteBuffer) values.get(name);
+    public long int64(FieldName<Long> name) {
+        return get(name);
     }
 
     /** 요청 버퍼를 그대로 가리킴 */
-    public ByteBuffer bytes(String name) {
-        return (ByteBuffer) values.get(name);
+    public ByteBuffer bytes(FieldName<ByteBuffer> name) {
+        return get(name);
     }
 
-    public UUID uuid(String name) {
-        return (UUID) values.get(name);
+    public UUID uuid(FieldName<UUID> name) {
+        return get(name);
     }
 
-    /** 구조체 하나 - 없으면 null */
-    public Struct struct(String name) {
-        return (Struct) values.get(name);
+    /** 구조체 하나 - 태그 필드라 보낸 쪽이 생략할 수 있음 */
+    public Optional<Struct> struct(FieldName<Struct> name) {
+        return Optional.ofNullable(get(name));
     }
 
-    /** null 이면 null 배열 */
-    @SuppressWarnings("unchecked")
-    public List<Struct> structs(String name) {
-        return (List<Struct>) values.get(name);
+    public List<Struct> structs(FieldName<List<Struct>> name) {
+        return get(name);
     }
 
-    @SuppressWarnings("unchecked")
-    public List<Integer> int32s(String name) {
-        return (List<Integer>) values.get(name);
+    public List<Integer> int32s(FieldName<List<Integer>> name) {
+        return get(name);
     }
 
-    @SuppressWarnings("unchecked")
-    public List<String> strings(String name) {
-        return (List<String>) values.get(name);
+    public List<String> strings(FieldName<List<String>> name) {
+        return get(name);
     }
 
     /** 응답 안 첫 번째 0 아닌 ErrorCode - 없으면 0 */
     public int firstError() {
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
+        for (Map.Entry<FieldName<?>, Object> entry : values.entrySet()) {
             int code = 0;
-            if (entry.getKey().equals("ErrorCode")) {
-                code = (Short) entry.getValue();
+            if (entry.getKey() == ERROR_CODE) {
+                code = int16(ERROR_CODE);
             } else if (entry.getValue() instanceof List<?> list) {
                 for (Object item : list) {
                     if (code == 0 && item instanceof Struct struct) {

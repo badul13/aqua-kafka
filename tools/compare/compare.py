@@ -184,6 +184,7 @@ for v in range(4, 19):
     if v >= 9:
         read('맞는 epoch', (0, 40, 1 << 20, dict(CurrentLeaderEpoch=0)))
         read('앞선 epoch', (0, 40, 1 << 20, dict(CurrentLeaderEpoch=5)))
+        read('음수 epoch', (0, 40, 1 << 20, dict(CurrentLeaderEpoch=-2)))
 
 name = T('offsets')
 tid = create(name, 4)
@@ -207,6 +208,25 @@ for v in range(1, 12):
     offsets('없는 토픽', v, T('none'), (0, -1, {}))
     if v >= 4:
         ask('앞선 epoch', (0, -1, dict(CurrentLeaderEpoch=5)))
+        ask('음수 epoch', (0, -1, dict(CurrentLeaderEpoch=-2)))
+
+for v in range(2, 5):
+    ask = lambda label, *parts, **k: epochs(label, v, name, *parts, **k)
+    for epoch in (-2, -1, 0, 1, 5):
+        ask(f'교체 {epoch}', (0, epoch, {}), (1, epoch, {}))
+    ask('맞는 epoch', (0, 0, dict(CurrentLeaderEpoch=0)))
+    ask('앞선 epoch', (0, 0, dict(CurrentLeaderEpoch=5)))
+    ask('음수 epoch', (0, 0, dict(CurrentLeaderEpoch=-2)))
+    ask('없는 파티션', (0, 0, {}), (9, 0, {}))
+    ask('같은 파티션 두 번', (0, 0, {}), (0, 5, {}))
+    epochs('없는 토픽', v, T('none'), (0, 0, {}))
+    each('빈 목록', 'OffsetForLeaderEpoch', v, lambda p: dict(ReplicaId=-1, Topics=[]))
+for v in range(12, 19):
+    for epoch in (-2, -1, 0, 1, 5):
+        for offset in (0, 3, 8, 9):
+            fetch(f'교체 {epoch} 에서 {offset}까지 읽음', v, name, tid, (0, offset, 1 << 20, dict(LastFetchedEpoch=epoch)))
+    fetch('갈라진 파티션 섞임', v, name, tid, (0, 0, 1 << 20, {}), (3, 0, 1 << 20, dict(LastFetchedEpoch=5)), wait=300)
+    fetch('빈 파티션의 교체', v, name, tid, (1, 0, 1 << 20, dict(LastFetchedEpoch=0)))
 
 # 방금 뜬 Kafka 는 첫 번호를 받을 때까지 14 (COORDINATOR_LOAD_IN_PROGRESS)
 NEW_ID = dict(TransactionalId=None, TransactionTimeoutMs=60000)

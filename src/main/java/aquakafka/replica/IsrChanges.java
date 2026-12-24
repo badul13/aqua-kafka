@@ -1,5 +1,7 @@
 package aquakafka.replica;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.cluster.ControllerClient;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
@@ -61,7 +63,7 @@ final class IsrChanges {
             }
         }
         controller.send(Api.ALTER_PARTITION, request(batch), TIMEOUT).whenComplete((answer, e) -> {
-            boolean answered = e == null && answer.int16("ErrorCode") == 0;
+            boolean answered = e == null && answer.int16(ERROR_CODE) == 0;
             List<IsrChange> again = answered ? handle(batch, answer) : List.copyOf(batch.values());
             synchronized (this) {
                 // 그 사이에 새로 부탁한 것이 있으면 그쪽을
@@ -78,24 +80,24 @@ final class IsrChanges {
     private Struct request(Map<Replica.Id, IsrChange> batch) {
         Map<UUID, List<Struct>> topics = new LinkedHashMap<>();
         batch.forEach((key, change) -> topics.computeIfAbsent(key.topic(), same -> new ArrayList<>()).add(new Struct()
-                .set("PartitionIndex", key.partition()).set("LeaderEpoch", change.leaderEpoch())
-                .set("NewIsrWithEpochs", change.isr().stream().map(one -> new Struct().set("BrokerId", one.id())
-                        .set("BrokerEpoch", one.epoch())).toList())
-                .set("LeaderRecoveryState", (byte) 0).set("PartitionEpoch", change.partitionEpoch())));
-        return new Struct().set("BrokerId", nodeId).set("BrokerEpoch", brokerEpoch.getAsLong())
-                .set("Topics", topics.entrySet().stream().map(topic -> new Struct().set("TopicId", topic.getKey())
-                        .set("Partitions", topic.getValue())).toList());
+                .set(PARTITION_INDEX, key.partition()).set(LEADER_EPOCH, change.leaderEpoch())
+                .set(NEW_ISR_WITH_EPOCHS, change.isr().stream().map(one -> new Struct().set(BROKER_ID, one.id())
+                        .set(BROKER_EPOCH, one.epoch())).toList())
+                .set(LEADER_RECOVERY_STATE, (byte) 0).set(PARTITION_EPOCH, change.partitionEpoch())));
+        return new Struct().set(BROKER_ID, nodeId).set(BROKER_EPOCH, brokerEpoch.getAsLong())
+                .set(TOPICS, topics.entrySet().stream().map(topic -> new Struct().set(TOPIC_ID, topic.getKey())
+                        .set(PARTITIONS, topic.getValue())).toList());
     }
 
     /** @return 다시 부탁할 것 */
     private static List<IsrChange> handle(Map<Replica.Id, IsrChange> batch, Struct answer) {
         List<IsrChange> again = new ArrayList<>();
         Map<String, Integer> done = new HashMap<>();
-        for (Struct topic : answer.structs("Topics")) {
-            for (Struct result : topic.structs("Partitions")) {
-                IsrChange change = batch.get(new Replica.Id(topic.uuid("TopicId"),
-                        result.int32("PartitionIndex")));
-                int error = result.int16("ErrorCode");
+        for (Struct topic : answer.structs(TOPICS)) {
+            for (Struct result : topic.structs(PARTITIONS)) {
+                IsrChange change = batch.get(new Replica.Id(topic.uuid(TOPIC_ID),
+                        result.int32(PARTITION_INDEX)));
+                int error = result.int16(ERROR_CODE);
                 if (error == 0) {
                     change.replica().accepted(change, result);
                     done.merge(change.shrinks() ? "뒤처진 사본 제외" : "따라잡은 사본 합류", 1, Integer::sum);

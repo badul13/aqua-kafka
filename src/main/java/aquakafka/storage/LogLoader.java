@@ -4,9 +4,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** 기동할 때 파티션 폴더 하나를 읽어 들임 - 갑자기 꺼져 깨진 끝은 잘라 냄 (LogLoader) */
@@ -14,7 +15,7 @@ final class LogLoader {
 
     private final Path directory;
     private final LogConfig config;
-    private final NavigableMap<Long, Segment> segments;
+    private final Segments segments;
     private final ProducerStates producers;
     private final LeaderEpochs epochs;
 
@@ -23,8 +24,7 @@ final class LogLoader {
      * @param producers 프로듀서 순번을 되살릴 곳
      * @param epochs    리더 교체 기록을 되살릴 곳
      */
-    LogLoader(Path directory, LogConfig config, NavigableMap<Long, Segment> segments, ProducerStates producers,
-              LeaderEpochs epochs) {
+    LogLoader(Path directory, LogConfig config, Segments segments, ProducerStates producers, LeaderEpochs epochs) {
         this.directory = directory;
         this.config = config;
         this.segments = segments;
@@ -38,13 +38,13 @@ final class LogLoader {
      */
     long load(long recoveryPoint) throws IOException {
         for (long baseOffset : cleanUp()) {
-            segments.put(baseOffset, Segment.open(directory, baseOffset, config.indexIntervalBytes()));
+            segments.add(Segment.open(directory, baseOffset, config.indexIntervalBytes()));
         }
         if (segments.isEmpty()) {
             return 0;
         }
         recover(recoveryPoint);
-        long endOffset = segments.lastEntry().getValue().findEnd();
+        long endOffset = segments.last().findEnd();
         restoreProducers(endOffset);
         restoreEpochs(endOffset);
         return endOffset;
@@ -78,10 +78,10 @@ final class LogLoader {
 
     /** 디스크에 다 썼는지 모르는 파일과 깨진 파일만 처음부터 다시 읽음 */
     private void recover(long recoveryPoint) throws IOException {
-        for (Segment segment : List.copyOf(segments.values())) {
-            Long next = segments.higherKey(segment.baseOffset());
-            boolean flushed = next == null ? recoveryPoint == Long.MAX_VALUE : next <= recoveryPoint;
-            boolean broken = segment.damaged() || next == null && segment.findEnd() < 0;
+        for (Segment segment : List.copyOf(segments.all())) {
+            Optional<Long> next = segments.endOf(segment);
+            boolean flushed = next.orElse(Long.MAX_VALUE) <= recoveryPoint;
+            boolean broken = segment.damaged() || next.isEmpty() && segment.findEnd() < 0;
             if (flushed && !broken) {
                 continue;
             }
@@ -89,29 +89,21 @@ final class LogLoader {
             if (removed > 0) {
                 warn("%s 끝의 깨진 %,d바이트 제거", Segment.fileName(segment.baseOffset(), Segment.LOG), removed);
             }
-            if (!flushed && next != null && segment.findEnd() != next) {
-                dropAfter(segment);
+            if (!flushed && next.isPresent() && segment.findEnd() != next.get()) {
+                // 앞이 끊긴 메시지 - 이어 붙일 수 없음
+                warn("깨진 곳 뒤로 이어진 파일 %d개 제거", segments.destroyAfter(segment));
                 return;
             }
         }
     }
 
-    /** 앞이 끊긴 메시지 - 이어 붙일 수 없음 */
-    private void dropAfter(Segment last) throws IOException {
-        NavigableMap<Long, Segment> rest = segments.tailMap(last.baseOffset(), false);
-        warn("깨진 곳 뒤로 이어진 파일 %d개 제거", rest.size());
-        for (Segment segment : rest.values()) {
-            segment.destroy();
-        }
-        rest.clear();
-    }
-
     /** 스냅샷에서 시작해 그 뒤의 메시지까지 반영 (UnifiedLog.rebuildProducerState) */
     void restoreProducers(long endOffset) throws IOException {
-        long from = producers.load(directory, segments.keySet(), segments.firstKey(), endOffset,
+        Set<Long> baseOffsets = segments.all().stream().map(Segment::baseOffset).collect(Collectors.toSet());
+        long from = producers.load(directory, baseOffsets, segments.firstOffset(), endOffset,
                 System.currentTimeMillis());
         if (from < endOffset) {
-            for (Segment segment : segments.tailMap(segments.floorKey(from), true).values()) {
+            for (Segment segment : segments.since(from)) {
                 segment.headers(from, producers::add);
             }
         }
@@ -122,11 +114,11 @@ final class LogLoader {
     private void restoreEpochs(long endOffset) throws IOException {
         if (epochs.load()) {
             epochs.truncateFromEnd(endOffset);
-            epochs.truncateFromStart(segments.firstKey());
+            epochs.truncateFromStart(segments.firstOffset());
             return;
         }
         IOException[] failure = {null};
-        for (Segment segment : segments.values()) {
+        for (Segment segment : segments.all()) {
             segment.headers(segment.baseOffset(), batch -> {
                 try {
                     epochs.assign(batch.leaderEpoch(), batch.baseOffset());

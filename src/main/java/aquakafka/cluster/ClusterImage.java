@@ -1,5 +1,7 @@
 package aquakafka.cluster;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.cluster.MetadataRecords.Decoded;
 import aquakafka.protocol.Struct;
 import aquakafka.storage.KeyValue;
@@ -12,6 +14,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -29,6 +32,10 @@ public final class ClusterImage {
     public record Member(int id, long epoch, UUID incarnation, String host, int port, boolean fenced,
                          boolean leaving) {
 
+        public boolean alive() {
+            return !fenced;
+        }
+
         /** 리더를 맡을 수 있음 */
         public boolean active() {
             return !fenced && !leaving;
@@ -45,15 +52,15 @@ public final class ClusterImage {
                             int epoch) {
 
         private KeyValue record(UUID topicId) {
-            return MetadataRecords.Kind.PARTITION.record(new Struct().set("PartitionId", index)
-                    .set("TopicId", topicId).set("Replicas", replicas).set("Isr", isr).set("Leader", leader)
-                    .set("LeaderEpoch", leaderEpoch).set("PartitionEpoch", epoch));
+            return MetadataRecords.Kind.PARTITION.record(new Struct().set(PARTITION_ID, index)
+                    .set(TOPIC_ID, topicId).set(REPLICAS, replicas).set(ISR, isr).set(LEADER, leader)
+                    .set(LEADER_EPOCH, leaderEpoch).set(PARTITION_EPOCH, epoch));
         }
 
         /** 리더를 적은 기록이면 같은 브로커여도 leaderEpoch 가 커짐 (PartitionRegistration.merge) */
         Partition changed(Struct change) {
-            List<Integer> newIsr = change.int32s("Isr") == null ? isr : List.copyOf(change.int32s("Isr"));
-            int leaderChange = change.int32("Leader");
+            List<Integer> newIsr = change.int32s(ISR) == null ? isr : List.copyOf(change.int32s(ISR));
+            int leaderChange = change.int32(LEADER);
             boolean same = leaderChange == MetadataRecords.SAME_LEADER;
             return new Partition(index, replicas, newIsr, same ? leader : leaderChange,
                     same ? leaderEpoch : leaderEpoch + 1, epoch + 1);
@@ -62,10 +69,14 @@ public final class ClusterImage {
 
     public record TopicInfo(String name, UUID id, long createdAt, List<Partition> partitions) {
 
+        Optional<Partition> partition(int index) {
+            return index >= 0 && index < partitions.size() ? Optional.of(partitions.get(index)) : Optional.empty();
+        }
+
         /** 이 토픽을 만드는 기록 - 만든 시각은 기록한 시각이라 따로 없음 */
         List<KeyValue> records() {
             List<KeyValue> records = new ArrayList<>();
-            records.add(MetadataRecords.Kind.TOPIC.record(new Struct().set("Name", name).set("TopicId", id)));
+            records.add(MetadataRecords.Kind.TOPIC.record(new Struct().set(NAME, name).set(TOPIC_ID, id)));
             partitions.forEach(partition -> records.add(partition.record(id)));
             return records;
         }
@@ -89,14 +100,19 @@ public final class ClusterImage {
         return Collections.unmodifiableCollection(members.values());
     }
 
-    /** 등록한 적이 없으면 null */
-    public Member member(int id) {
-        return members.get(id);
+    /** 등록한 적이 있는 브로커 */
+    public Optional<Member> member(int id) {
+        return Optional.ofNullable(members.get(id));
     }
 
     public boolean alive(int id) {
-        Member member = members.get(id);
-        return member != null && !member.fenced;
+        return member(id).filter(Member::alive).isPresent();
+    }
+
+    /** 리더를 맡은 파티션이 있음 */
+    boolean leads(int broker) {
+        return topics.values().stream().flatMap(topic -> topic.partitions.stream())
+                .anyMatch(partition -> partition.leader == broker);
     }
 
     /** 이름순 */
@@ -104,13 +120,12 @@ public final class ClusterImage {
         return Collections.unmodifiableCollection(topics.values());
     }
 
-    public TopicInfo topic(String name) {
-        return topics.get(name);
+    public Optional<TopicInfo> topic(String name) {
+        return Optional.ofNullable(topics.get(name));
     }
 
-    public TopicInfo topic(UUID id) {
-        String name = names.get(id);
-        return name == null ? null : topics.get(name);
+    public Optional<TopicInfo> topic(UUID id) {
+        return Optional.ofNullable(names.get(id)).flatMap(this::topic);
     }
 
     long nextProducerId() {
@@ -153,27 +168,27 @@ public final class ClusterImage {
             Struct value = record.value();
             switch (record.kind()) {
                 case REGISTER_BROKER -> {
-                    Struct endpoint = value.structs("EndPoints").getFirst();
-                    int id = value.int32("BrokerId");
-                    members.put(id, new Member(id, value.int64("BrokerEpoch"), value.uuid("IncarnationId"),
-                            endpoint.string("Host"), endpoint.int32("Port"), value.bool("Fenced"),
-                            value.bool("InControlledShutdown")));
+                    Struct endpoint = value.structs(END_POINTS).getFirst();
+                    int id = value.int32(BROKER_ID);
+                    members.put(id, new Member(id, value.int64(BROKER_EPOCH), value.uuid(INCARNATION_ID),
+                            endpoint.string(HOST), endpoint.int32(PORT), value.bool(FENCED),
+                            value.bool(IN_CONTROLLED_SHUTDOWN)));
                 }
-                case BROKER_REGISTRATION_CHANGE -> members.computeIfPresent(value.int32("BrokerId"),
+                case BROKER_REGISTRATION_CHANGE -> members.computeIfPresent(value.int32(BROKER_ID),
                         (id, before) -> new Member(id, before.epoch, before.incarnation, before.host, before.port,
-                                switched(before.fenced, value.int8("Fenced")),
-                                switched(before.leaving, value.int8("InControlledShutdown"))));
+                                switched(before.fenced, value.int8(FENCED_CHANGE)),
+                                switched(before.leaving, value.int8(IN_CONTROLLED_SHUTDOWN_CHANGE))));
                 case TOPIC -> {
-                    String name = value.string("Name");
-                    topics.put(name, new TopicInfo(name, value.uuid("TopicId"), timestamp, List.of()));
-                    names.put(value.uuid("TopicId"), name);
+                    String name = value.string(NAME);
+                    topics.put(name, new TopicInfo(name, value.uuid(TOPIC_ID), timestamp, List.of()));
+                    names.put(value.uuid(TOPIC_ID), name);
                 }
-                case PARTITION -> partitions(value).add(new Partition(value.int32("PartitionId"),
-                        List.copyOf(value.int32s("Replicas")), List.copyOf(value.int32s("Isr")),
-                        value.int32("Leader"), value.int32("LeaderEpoch"), value.int32("PartitionEpoch")));
+                case PARTITION -> partitions(value).add(new Partition(value.int32(PARTITION_ID),
+                        List.copyOf(value.int32s(REPLICAS)), List.copyOf(value.int32s(ISR)),
+                        value.int32(LEADER), value.int32(LEADER_EPOCH), value.int32(PARTITION_EPOCH)));
                 case PARTITION_CHANGE -> partitions(value).replaceAll(partition ->
-                        partition.index == value.int32("PartitionId") ? partition.changed(value) : partition);
-                case PRODUCER_IDS -> nextProducerId = value.int64("NextProducerId");
+                        partition.index == value.int32(PARTITION_ID) ? partition.changed(value) : partition);
+                case PRODUCER_IDS -> nextProducerId = value.int64(NEXT_PRODUCER_ID);
             }
         }
 
@@ -182,7 +197,7 @@ public final class ClusterImage {
         }
 
         private List<Partition> partitions(Struct value) {
-            String name = names.get(value.uuid("TopicId"));
+            String name = names.get(value.uuid(TOPIC_ID));
             return changed.computeIfAbsent(name, same -> new ArrayList<>(topics.get(name).partitions));
         }
 

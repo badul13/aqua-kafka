@@ -1,5 +1,7 @@
 package aquakafka.group;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.replica.Replica;
@@ -15,6 +17,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,8 +27,8 @@ import java.util.function.Function;
 
 /**
  * __consumer_offsets 파티션 하나와 거기 저장되는 그룹들 (GroupCoordinatorShard)
- * 바뀐 내용은 로그에 저장한 뒤 메모리에 - 재시작하면 로그를 처음부터 읽어 복원
- * 쓰는 쪽은 모두 이 객체의 락 안에서
+ * 바뀐 내용은 로그에 저장한 뒤 메모리에 - 파티션의 리더가 되면 로그를 처음부터 읽어 복원
+ * 불러오는 동안을 빼면 요청은 on, 시간이 된 일은 locked 로 이 객체의 락 안에서
  */
 final class GroupShard {
 
@@ -34,13 +37,21 @@ final class GroupShard {
     private static final int COMMIT_TIMEOUT = 5000;
     private static final Timers.Key COMMIT = new Timers.Key(Timers.Kind.COMMIT, "", "");
 
+    private enum Stage {
+        LOADING, ACTIVE,
+        /** 읽지 못했거나 다른 브로커가 맡음 */
+        CLOSED
+    }
+
     /** @param offset 이 앞까지 모든 사본에 저장되면 끝 */
     private record Waiting(long offset, long since, Consumer<ErrorCode> then) {
     }
 
     private final Replica replica;
     private final PartitionLog log;
-    private final ScheduledExecutorService scheduler;
+    /** 메시지를 받은 스레드에서 불림 - 그룹의 락을 기다리지 않게 넘김 */
+    private final Runnable watcher;
+    private volatile Stage stage = Stage.LOADING;
     /** 저장한 순서대로 - 넣고 빼기는 락 안에서, 비었는지는 아무 데서나 */
     private final Deque<Waiting> waiting = new ConcurrentLinkedDeque<>();
     /** 마지막으로 저장한 기록의 다음 자리 */
@@ -55,19 +66,41 @@ final class GroupShard {
         this.replica = replica;
         this.log = replica.log();
         this.config = config;
-        this.scheduler = scheduler;
-        timers = new Timers(scheduler, this);
-        replica.watch(() -> {
-            // 메시지를 받은 스레드 - 그룹의 락을 기다리지 않게 넘김
+        timers = new Timers(scheduler, this::locked);
+        watcher = () -> {
             if (!waiting.isEmpty()) {
                 scheduler.execute(this::finishCommitted);
             }
-        });
+        };
     }
 
-    /** 없으면 null */
-    Group find(String id) {
-        return groups.get(id);
+    boolean loading() {
+        return stage == Stage.LOADING;
+    }
+
+    boolean closed() {
+        return stage == Stage.CLOSED;
+    }
+
+    /**
+     * 요청 하나를 락 안에서
+     *
+     * @param refused 불러오는 중이거나 더는 맡지 않을 때
+     */
+    synchronized <T> T on(Function<GroupShard, T> work, Function<ErrorCode, T> refused) {
+        return switch (stage) {
+            case LOADING -> refused.apply(ErrorCode.COORDINATOR_LOAD_IN_PROGRESS);
+            case ACTIVE -> work.apply(this);
+            case CLOSED -> refused.apply(ErrorCode.NOT_COORDINATOR);
+        };
+    }
+
+    private synchronized void locked(Runnable work) {
+        work.run();
+    }
+
+    Optional<Group> find(String id) {
+        return Optional.ofNullable(groups.get(id));
     }
 
     Collection<Group> groups() {
@@ -154,40 +187,75 @@ final class GroupShard {
         });
     }
 
-    /** 저장된 기록을 순서대로 반영 - 나중 기록이 앞의 것을 대신함 */
-    void load() throws IOException {
+    /** 저장된 것을 모두 불러온 뒤부터 요청을 받음 */
+    void load() {
+        try {
+            read();
+        } catch (IOException | RuntimeException e) {
+            System.err.printf("[aqua-kafka] %s 읽기 실패 - 여기 저장된 그룹은 사용 불가: %s%n", log, e);
+            stage = Stage.CLOSED;
+            return;
+        }
+        synchronized (this) {
+            if (!loading()) {
+                return;
+            }
+            stage = Stage.ACTIVE;
+            // 앞 담당이 저장한 것도 모든 사본에 있다고 확인된 뒤에 답함
+            written = log.endOffset();
+            replica.watch(watcher);
+            List.copyOf(groups.values()).forEach(membership::resume);
+            offsets.scheduleExpiry();
+        }
+    }
+
+    /** 다른 브로커가 맡게 됐거나 끄는 중 (CoordinatorRuntime.unload) */
+    synchronized void close() {
+        Stage before = stage;
+        stage = Stage.CLOSED;
+        if (before != Stage.ACTIVE) {
+            return;
+        }
+        replica.unwatch(watcher);
+        while (!waiting.isEmpty()) {
+            waiting.removeFirst().then.accept(ErrorCode.NOT_COORDINATOR);
+        }
+        groups.values().forEach(membership::abandon);
+        timers.cancelAll();
+    }
+
+    /** 순서대로 반영 - 나중 기록이 앞의 것을 대신함, 그 사이에 닫히면 그만둠 */
+    private void read() throws IOException {
         long offset = log.startOffset();
-        while (offset < log.endOffset()) {
-            ByteBuffer in = log.read(offset, LOAD_BYTES, true).records();
-            for (RecordBatch batch = RecordBatch.next(in); batch != null; batch = RecordBatch.next(in)) {
+        while (loading() && offset < log.endOffset()) {
+            ByteBuffer in = log.read(offset, LOAD_BYTES, true).orElseThrow().records();
+            for (RecordBatch batch : RecordBatch.all(in)) {
                 if (!batch.control()) {
                     batch.records().forEach(this::replay);
                 }
                 offset = batch.lastOffset() + 1;
             }
         }
-        List.copyOf(groups.values()).forEach(membership::resume);
-        offsets.scheduleExpiry();
     }
 
     private void replay(KeyValue saved) {
         switch (GroupRecords.kind(saved.key())) {
-            case GroupRecords.GROUP -> {
-                String id = GroupRecords.readGroupKey(saved.key()).string("Group");
+            case GroupRecords.GROUP_KIND -> {
+                String id = GroupRecords.readGroupKey(saved.key()).string(GROUP);
                 if (saved.value() == null) {
                     groups.remove(id);
                 } else {
                     GroupRecords.restore(findOrCreate(id), saved.value());
                 }
             }
-            case GroupRecords.OLD_OFFSET, GroupRecords.OFFSET -> {
+            case GroupRecords.OLD_OFFSET_KIND, GroupRecords.OFFSET_KIND -> {
                 Struct key = GroupRecords.readOffsetKey(saved.key());
-                String id = key.string("Group");
+                String id = key.string(GROUP);
                 if (saved.value() != null) {
-                    findOrCreate(id).commit(key.string("Topic"), key.int32("Partition"),
+                    findOrCreate(id).commit(key.string(TOPIC), key.int32(PARTITION),
                             GroupRecords.readOffset(saved.value()));
-                } else if (groups.containsKey(id)) {
-                    find(id).forget(key.string("Topic"), key.int32("Partition"));
+                } else {
+                    find(id).ifPresent(group -> group.forget(key.string(TOPIC), key.int32(PARTITION)));
                 }
             }
             default -> {

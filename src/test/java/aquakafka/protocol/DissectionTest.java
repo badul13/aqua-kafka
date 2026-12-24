@@ -6,6 +6,7 @@ import java.util.HexFormat;
 import java.util.Arrays;
 import java.util.List;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -61,7 +62,7 @@ class DissectionTest {
     @Test
     void 응답은_요청의_종류와_버전으로_해석() {
         RequestHeader header = new RequestHeader(Api.API_VERSIONS, 3, 9, "");
-        byte[] frame = header.response(new Struct().error(ErrorCode.NONE).set("ApiKeys", List.of()));
+        byte[] frame = header.response(new Struct().error(ErrorCode.NONE).set(API_KEYS, List.of()));
         Dissection.Result result = Dissection.response(18, 3, frame);
         assertNull(result.problem());
         // flexible 버전이어도 ApiVersions 응답 머리에는 태그 구역 없음

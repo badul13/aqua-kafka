@@ -1,5 +1,7 @@
 package aquakafka.replica;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.ReplicationConfig;
 import aquakafka.network.Peer;
@@ -7,6 +9,7 @@ import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.storage.BatchRejected;
+import aquakafka.storage.PartitionLog;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -15,6 +18,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -58,7 +62,7 @@ final class Fetcher implements AutoCloseable {
 
     /** 같은 주소의 같은 브로커인지 */
     boolean serves(ClusterImage.Member member) {
-        return leader.host().equals(member.host()) && leader.port() == member.port();
+        return leader.id() == member.id() && leader.host().equals(member.host()) && leader.port() == member.port();
     }
 
     /** 맡을 파티션 전부 - 바뀐 것이 있으면 기다리지 않고 바로 */
@@ -74,7 +78,7 @@ final class Fetcher implements AutoCloseable {
 
     private void run() {
         try {
-            for (List<Asked> asked = due(); asked != null; asked = due()) {
+            for (List<Asked> asked = due(); !asked.isEmpty(); asked = due()) {
                 try {
                     handle(asked, peer.send(Api.FETCH, request(asked), config.fetchWait() + SOCKET_TIMEOUT));
                     failing = false;
@@ -99,20 +103,17 @@ final class Fetcher implements AutoCloseable {
         System.err.printf("[aqua-kafka] 브로커 %d 에게서 복제 중단 · 될 때까지 다시 시도: %s%n", leader.id(), e);
     }
 
-    /** @return 지금 가져올 것 - 닫혔으면 null */
+    /** @return 지금 가져올 것 - 생길 때까지 기다림, 닫혔으면 빈 목록 */
     private synchronized List<Asked> due() throws InterruptedException {
         while (!closed) {
             long now = now();
             long wake = Long.MAX_VALUE;
             List<Asked> due = new ArrayList<>();
             for (Map.Entry<Replica, Long> entry : partitions.entrySet()) {
-                Replica.Next from = entry.getKey().next(leader.id());
-                if (from == null) {
-                    continue;
-                }
-                if (entry.getValue() <= now) {
-                    due.add(new Asked(entry.getKey(), from));
-                } else {
+                Optional<Replica.Next> from = entry.getKey().next(leader.id());
+                if (from.isPresent() && entry.getValue() <= now) {
+                    due.add(new Asked(entry.getKey(), from.get()));
+                } else if (from.isPresent()) {
                     wake = Math.min(wake, entry.getValue());
                 }
             }
@@ -121,7 +122,7 @@ final class Fetcher implements AutoCloseable {
             }
             wait(wake == Long.MAX_VALUE ? 0 : wake - now);
         }
-        return null;
+        return List.of();
     }
 
     private synchronized void postpone(Replica replica) {
@@ -139,28 +140,29 @@ final class Fetcher implements AutoCloseable {
         Map<UUID, List<Struct>> topics = new LinkedHashMap<>();
         for (Asked one : asked) {
             topics.computeIfAbsent(one.replica.id().topic(), same -> new ArrayList<>()).add(new Struct()
-                    .set("Partition", one.replica.id().partition()).set("CurrentLeaderEpoch", one.from.leaderEpoch())
-                    .set("FetchOffset", one.from.offset()).set("LogStartOffset", one.replica.log().startOffset())
-                    .set("PartitionMaxBytes", PARTITION_BYTES));
+                    .set(PARTITION, one.replica.id().partition()).set(CURRENT_LEADER_EPOCH, one.from.leaderEpoch())
+                    .set(FETCH_OFFSET, one.from.offset()).set(LAST_FETCHED_EPOCH, one.from.lastEpoch())
+                    .set(LOG_START_OFFSET, one.replica.log().startOffset())
+                    .set(PARTITION_MAX_BYTES, PARTITION_BYTES));
         }
         return new Struct()
-                .set("ReplicaState", new Struct().set("ReplicaId", nodeId)
-                        .set("ReplicaEpoch", brokerEpoch.getAsLong()))
-                .set("MaxWaitMs", config.fetchWait()).set("MinBytes", 1).set("MaxBytes", RESPONSE_BYTES)
-                .set("SessionEpoch", NO_SESSION)
-                .set("Topics", topics.entrySet().stream().map(topic -> new Struct().set("TopicId", topic.getKey())
-                        .set("Partitions", topic.getValue())).toList());
+                .set(REPLICA_STATE, new Struct().set(REPLICA_ID, nodeId)
+                        .set(REPLICA_EPOCH, brokerEpoch.getAsLong()))
+                .set(MAX_WAIT_MS, config.fetchWait()).set(MIN_BYTES, 1).set(MAX_BYTES, RESPONSE_BYTES)
+                .set(SESSION_EPOCH, NO_SESSION)
+                .set(TOPICS, topics.entrySet().stream().map(topic -> new Struct().set(TOPIC_ID, topic.getKey())
+                        .set(PARTITIONS, topic.getValue())).toList());
     }
 
     private void handle(List<Asked> asked, Struct answer) throws IOException {
-        if (answer.int16("ErrorCode") != 0) {
-            throw new IOException("가져오기 거절 " + ErrorCode.of(answer.int16("ErrorCode")));
+        if (answer.int16(ERROR_CODE) != 0) {
+            throw new IOException("가져오기 거절 " + ErrorCode.of(answer.int16(ERROR_CODE)));
         }
         Map<Replica.Id, Asked> byId = new HashMap<>();
         asked.forEach(one -> byId.put(one.replica.id(), one));
-        for (Struct topic : answer.structs("Responses")) {
-            for (Struct result : topic.structs("Partitions")) {
-                Asked one = byId.get(new Replica.Id(topic.uuid("TopicId"), result.int32("PartitionIndex")));
+        for (Struct topic : answer.structs(RESPONSES)) {
+            for (Struct result : topic.structs(PARTITIONS)) {
+                Asked one = byId.get(new Replica.Id(topic.uuid(TOPIC_ID), result.int32(PARTITION_INDEX)));
                 if (one != null && !take(one, result)) {
                     postpone(one.replica);
                 }
@@ -170,18 +172,22 @@ final class Fetcher implements AutoCloseable {
 
     /** @return 잠시 쉬었다가 다시 가져와야 하면 false */
     private boolean take(Asked one, Struct result) {
-        int error = result.int16("ErrorCode");
+        int error = result.int16(ERROR_CODE);
         try {
             if (error == ErrorCode.OFFSET_OUT_OF_RANGE.code()) {
-                realign(one);
-                return true;
+                return realign(one);
             }
             if (error != 0) {
                 // 리더가 바뀌는 중이거나 아직 토픽을 모름
                 return false;
             }
-            boolean any = result.records("Records").hasRemaining();
-            one.replica.copy(one.from, result.records("Records"), result.int64("HighWatermark"));
+            Optional<Struct> diverging = result.struct(DIVERGING_EPOCH);
+            if (diverging.isPresent()) {
+                return one.replica.truncate(one.from, new PartitionLog.EpochEnd(
+                        diverging.get().int32(EPOCH), diverging.get().int64(END_OFFSET)));
+            }
+            boolean any = result.bytes(RECORDS).hasRemaining();
+            one.replica.copy(one.from, result.bytes(RECORDS), result.int64(HIGH_WATERMARK));
             if (any) {
                 moveToEnd(one.replica);
             }
@@ -192,32 +198,31 @@ final class Fetcher implements AutoCloseable {
         }
     }
 
-    /** 리더의 범위 밖 - 앞서 있으면 잘라 내고, 너무 뒤처졌으면 리더에 남은 첫 메시지부터 (fetchOffsetAndTruncate) */
-    private void realign(Asked one) throws IOException {
+    /**
+     * 리더의 범위 밖 - 앞서 있으면 잘라 내고, 너무 뒤처졌으면 리더에 남은 첫 메시지부터 (fetchOffsetAndTruncate)
+     *
+     * @return 바뀐 것이 있으면 true
+     */
+    private boolean realign(Asked one) throws IOException {
         long own = one.from.offset();
         long end = offset(one, LATEST);
         if (end < own) {
-            one.replica.truncate(one.from, end);
-            System.out.printf("[aqua-kafka] %s 리더보다 앞선 끝을 버림 · %d → %d%n", one.replica, own, end);
-            return;
+            return one.replica.truncate(one.from, end);
         }
         long start = offset(one, EARLIEST);
-        if (start > own) {
-            one.replica.restart(one.from, start);
-            System.out.printf("[aqua-kafka] %s 리더에서 이미 지워진 자리 · %d → %d 부터 새로%n", one.replica, own, start);
-        }
+        return start > own && one.replica.restart(one.from, start);
     }
 
     private long offset(Asked one, long timestamp) throws IOException {
-        Struct partition = new Struct().set("PartitionIndex", one.replica.id().partition())
-                .set("CurrentLeaderEpoch", one.from.leaderEpoch()).set("Timestamp", timestamp);
-        Struct answer = peer.send(Api.LIST_OFFSETS, new Struct().set("ReplicaId", nodeId)
-                .set("Topics", List.of(new Struct().set("Name", one.replica.topic())
-                        .set("Partitions", List.of(partition)))), SOCKET_TIMEOUT);
+        Struct partition = new Struct().set(PARTITION_INDEX, one.replica.id().partition())
+                .set(CURRENT_LEADER_EPOCH, one.from.leaderEpoch()).set(TIMESTAMP, timestamp);
+        Struct answer = peer.send(Api.LIST_OFFSETS, new Struct().set(REPLICA_ID, nodeId)
+                .set(TOPICS, List.of(new Struct().set(NAME, one.replica.topic())
+                        .set(PARTITIONS, List.of(partition)))), SOCKET_TIMEOUT);
         if (answer.firstError() != 0) {
             throw new IOException("리더의 오프셋 조회 실패 " + ErrorCode.of(answer.firstError()));
         }
-        return answer.structs("Topics").getFirst().structs("Partitions").getFirst().int64("Offset");
+        return answer.structs(TOPICS).getFirst().structs(PARTITIONS).getFirst().int64(OFFSET);
     }
 
     @Override

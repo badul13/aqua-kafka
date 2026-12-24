@@ -4,6 +4,7 @@ import static aquakafka.broker.Cluster.alive;
 import static aquakafka.broker.Cluster.create;
 import static aquakafka.broker.Cluster.metadata;
 import static aquakafka.broker.Cluster.until;
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -40,7 +41,7 @@ class ClusterTest {
     }
 
     @AfterEach
-    void close() {
+    void close() throws IOException {
         cluster.close();
     }
 
@@ -49,7 +50,7 @@ class ClusterTest {
     }
 
     private static int error(Struct created) {
-        return created.structs("Topics").getFirst().int16("ErrorCode");
+        return created.structs(TOPICS).getFirst().int16(ERROR_CODE);
     }
 
     private int controller() throws InterruptedException {
@@ -77,11 +78,11 @@ class ClusterTest {
         List<String> all = List.of("from-1", "from-2", "from-3");
         for (int id : cluster.ids()) {
             until(() -> topics(cluster.node(id)).equals(all));
-            Topic topic = cluster.node(id).topics().get("from-1");
-            assertEquals(cluster.node(1).topics().get("from-1").id(), topic.id());
+            Topic topic = cluster.node(id).topics().get("from-1").orElseThrow();
+            assertEquals(cluster.node(1).topics().get("from-1").orElseThrow().id(), topic.id());
             // 파티션 여섯 개를 두 개씩
             assertEquals(2, topic.partitions().stream().filter(Topic.Partition::leading).count());
-            assertEquals(2, topic.partitions().stream().filter(partition -> partition.log() != null).count());
+            assertEquals(2, topic.partitions().stream().filter(partition -> partition.stored().isPresent()).count());
         }
         assertEquals(ErrorCode.TOPIC_ALREADY_EXISTS.code(), error(create(cluster.node(2), "from-1", 1, 1).join()));
     }
@@ -123,10 +124,10 @@ class ClusterTest {
         cluster.crash(dead);
         Node node = cluster.node(controller());
         until(() -> !alive(node).contains(dead));
-        for (Struct partition : metadata(node).structs("Topics").getFirst().structs("Partitions")) {
-            boolean lost = partition.int32s("ReplicaNodes").equals(List.of(dead));
-            assertEquals(lost ? ErrorCode.LEADER_NOT_AVAILABLE.code() : 0, partition.int16("ErrorCode"));
-            assertEquals(lost ? List.of(dead) : List.of(), partition.int32s("OfflineReplicas"));
+        for (Struct partition : metadata(node).structs(TOPICS).getFirst().structs(PARTITIONS)) {
+            boolean lost = partition.int32s(REPLICA_NODES).equals(List.of(dead));
+            assertEquals(lost ? ErrorCode.LEADER_NOT_AVAILABLE.code() : 0, partition.int16(ERROR_CODE));
+            assertEquals(lost ? List.of(dead) : List.of(), partition.int32s(OFFLINE_REPLICAS));
         }
         cluster.startAll(dead);
         assertEquals(0, metadata(node).firstError());
@@ -177,11 +178,11 @@ class ClusterTest {
         cluster.startAll(1, 2, 3);
         create(cluster.node(1), "t", 4, 1).join();
         until(() -> cluster.node(1).topics().contains("t"));
-        Topic before = cluster.node(1).topics().get("t");
+        Topic before = cluster.node(1).topics().get("t").orElseThrow();
         cluster.ids().forEach(cluster::stop);
         cluster.startAll(1, 2, 3);
         for (int id : cluster.ids()) {
-            Topic after = cluster.node(id).topics().get("t");
+            Topic after = cluster.node(id).topics().get("t").orElseThrow();
             assertEquals(before.id(), after.id());
             assertEquals(before.createdAt(), after.createdAt());
             assertEquals(before.partitions().stream().map(Topic.Partition::replicas).toList(),
@@ -196,9 +197,9 @@ class ClusterTest {
         for (int i = 0; i < 300; i++) {
             for (int id : cluster.ids()) {
                 Struct answer = Cluster.send(cluster.node(id), Api.INIT_PRODUCER_ID, 4, new Struct()
-                        .set("TransactionalId", null).set("ProducerId", -1L).set("ProducerEpoch", (short) -1)).join();
-                assertEquals(0, answer.int16("ErrorCode"));
-                assertTrue(ids.add(answer.int64("ProducerId")));
+                        .set(TRANSACTIONAL_ID, null).set(PRODUCER_ID, -1L).set(PRODUCER_EPOCH, (short) -1)).join();
+                assertEquals(0, answer.int16(ERROR_CODE));
+                assertTrue(ids.add(answer.int64(PRODUCER_ID)));
             }
         }
     }
@@ -209,9 +210,9 @@ class ClusterTest {
         int controller = controller();
         int taken = others(controller).getFirst();
         Struct answer = Cluster.send(cluster.node(controller), Api.BROKER_REGISTRATION, 4, new Struct()
-                .set("BrokerId", taken).set("ClusterId", "cluster").set("IncarnationId", UUID.randomUUID())
-                .set("Listeners", List.of(new Struct().set("Name", "PLAINTEXT").set("Host", "h").set("Port", 1))))
+                .set(BROKER_ID, taken).set(CLUSTER_ID, "cluster").set(INCARNATION_ID, UUID.randomUUID())
+                .set(LISTENERS, List.of(new Struct().set(NAME, "PLAINTEXT").set(HOST, "h").set(PORT, 1))))
                 .join();
-        assertEquals(ErrorCode.DUPLICATE_BROKER_REGISTRATION.code(), answer.int16("ErrorCode"));
+        assertEquals(ErrorCode.DUPLICATE_BROKER_REGISTRATION.code(), answer.int16(ERROR_CODE));
     }
 }

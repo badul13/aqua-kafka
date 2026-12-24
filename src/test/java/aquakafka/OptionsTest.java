@@ -48,6 +48,13 @@ class OptionsTest {
                 "--offsets-topic-replication-factor", "1").offsetsReplicas());
     }
 
+    @Test
+    void 리더를_되돌리는_간격() {
+        assertEquals(300_000, Options.parse().nodeConfig(9092).cluster().balanceInterval());
+        assertEquals(5000, Options.parse("--leader-imbalance-check-interval-seconds", "5").nodeConfig(9092).cluster()
+                .balanceInterval());
+    }
+
     private static ReplicationConfig replication(String... args) {
         return Options.parse(args).nodeConfig(9092).cluster().replication();
     }
@@ -82,7 +89,7 @@ class OptionsTest {
                 {"--controller-quorum-voters", "1@a"}, {"--controller-quorum-voters", "1@a:1,1@b:2"},
                 // 자신(1)이 없음
                 {"--controller-quorum-voters", "2@a:1,3@b:2"},
-                {"--broker-session-timeout-ms", "2000"},
+                {"--broker-session-timeout-ms", "2000"}, {"--leader-imbalance-check-interval-seconds", "0"},
                 {"--default-replication-factor", "0"}, {"--min-insync-replicas", "0"},
                 // 리더가 응답을 미루는 시간보다 짧음
                 {"--replica-lag-time-max-ms", "499"}}) {

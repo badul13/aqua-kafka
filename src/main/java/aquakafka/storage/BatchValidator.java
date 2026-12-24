@@ -29,10 +29,8 @@ public final class BatchValidator {
     public static RecordBatch single(ByteBuffer records, int version) {
         ByteBuffer in = records.duplicate();
         String prefix = "Produce requests with version " + version;
-        RecordBatch batch = RecordBatch.next(in);
-        if (batch == null) {
-            throw invalid(prefix + " must have at least one record batch per partition");
-        }
+        RecordBatch batch = RecordBatch.next(in).orElseThrow(() ->
+                invalid(prefix + " must have at least one record batch per partition"));
         if (batch.magic() != RecordBatch.MAGIC) {
             throw invalid(prefix + " are only allowed to contain record batches with magic version 2");
         }
@@ -43,7 +41,7 @@ public final class BatchValidator {
             throw new BatchRejected(ErrorCode.UNSUPPORTED_COMPRESSION_TYPE,
                     prefix + " are not allowed to use ZStandard compression");
         }
-        if (RecordBatch.next(in) != null) {
+        if (RecordBatch.next(in).isPresent()) {
             throw invalid(prefix + " are only allowed to contain exactly one record batch per partition");
         }
         return batch;
@@ -70,7 +68,7 @@ public final class BatchValidator {
         if (!batch.intact()) {
             throw new BatchRejected(ErrorCode.CORRUPT_MESSAGE, "Record is corrupt");
         }
-        if (batch.compression() == null) {
+        if (batch.compression() == Compression.UNKNOWN) {
             throw new BatchRejected(ErrorCode.UNKNOWN_SERVER_ERROR, "Unknown compression type id");
         }
         if (batch.lastOffsetDelta() < 0 || batch.count() <= 0 || batch.lastOffsetDelta() + 1L != batch.count()) {

@@ -2,11 +2,7 @@ package aquakafka.group;
 
 import static aquakafka.protocol.Field.array;
 import static aquakafka.protocol.Field.field;
-import static aquakafka.protocol.Type.BYTES;
-import static aquakafka.protocol.Type.INT32;
-import static aquakafka.protocol.Type.INT64;
-import static aquakafka.protocol.Type.STRING;
-import static aquakafka.protocol.Type.UUID;
+import static aquakafka.protocol.FieldNames.*;
 
 import aquakafka.protocol.ByteWriter;
 import aquakafka.protocol.Codec;
@@ -26,41 +22,41 @@ import java.util.Map;
  */
 final class GroupRecords {
 
-    static final int OLD_OFFSET = 0;
-    static final int OFFSET = 1;
-    static final int GROUP = 2;
+    static final int OLD_OFFSET_KIND = 0;
+    static final int OFFSET_KIND = 1;
+    static final int GROUP_KIND = 2;
 
     private static final Schema OFFSET_KEY = Schema.of("OffsetCommitKey", "none",
-            field("Group", STRING, "0+"),
-            field("Topic", STRING, "0+"),
-            field("Partition", INT32, "0+"));
+            field(GROUP, "0+"),
+            field(TOPIC, "0+"),
+            field(PARTITION, "0+"));
 
     private static final Schema OFFSET_VALUE = Schema.of("OffsetCommitValue", "4+",
-            field("Offset", INT64, "0+"),
-            field("LeaderEpoch", INT32, "3+").fallback(-1),
-            field("Metadata", STRING, "0+"),
-            field("CommitTimestamp", INT64, "0+"),
-            field("ExpireTimestamp", INT64, "1").fallback(-1L),
-            field("TopicId", UUID, "4+").tagged(0));
+            field(OFFSET, "0+"),
+            field(LEADER_EPOCH, "3+").fallback(-1),
+            field(OFFSET_METADATA, "0+"),
+            field(COMMIT_TIMESTAMP, "0+"),
+            field(EXPIRE_TIMESTAMP, "1").fallback(-1L),
+            field(TOPIC_ID, "4+").tagged(0));
 
     private static final Schema GROUP_KEY = Schema.of("GroupMetadataKey", "none",
-            field("Group", STRING, "0+"));
+            field(GROUP, "0+"));
 
     private static final Schema GROUP_VALUE = Schema.of("GroupMetadataValue", "4+",
-            field("ProtocolType", STRING, "0+"),
-            field("Generation", INT32, "0+"),
-            field("Protocol", STRING, "0+").nullable("0+"),
-            field("Leader", STRING, "0+").nullable("0+"),
-            field("CurrentStateTimestamp", INT64, "2+").fallback(-1L),
-            array("Members", "0+",
-                    field("MemberId", STRING, "0+"),
-                    field("GroupInstanceId", STRING, "3+").nullable("3+").fallback(null),
-                    field("ClientId", STRING, "0+"),
-                    field("ClientHost", STRING, "0+"),
-                    field("RebalanceTimeout", INT32, "1+").fallback(-1),
-                    field("SessionTimeout", INT32, "0+"),
-                    field("Subscription", BYTES, "0+"),
-                    field("Assignment", BYTES, "0+")));
+            field(PROTOCOL_TYPE, "0+"),
+            field(GENERATION, "0+"),
+            field(PROTOCOL, "0+").nullable("0+"),
+            field(LEADER_MEMBER, "0+").nullable("0+"),
+            field(CURRENT_STATE_TIMESTAMP, "2+").fallback(-1L),
+            array(MEMBERS, "0+",
+                    field(MEMBER_ID, "0+"),
+                    field(GROUP_INSTANCE_ID, "3+").nullable("3+").fallback(null),
+                    field(CLIENT_ID, "0+"),
+                    field(CLIENT_HOST, "0+"),
+                    field(REBALANCE_TIMEOUT, "1+").fallback(-1),
+                    field(SESSION_TIMEOUT, "0+"),
+                    field(SUBSCRIPTION, "0+"),
+                    field(ASSIGNMENT, "0+")));
 
     /** 쓰는 버전 - 4 는 필드가 늘지 않아 Kafka 도 아직 3 */
     private static final int GROUP_VERSION = 3;
@@ -76,22 +72,22 @@ final class GroupRecords {
         List<Struct> members = new ArrayList<>();
         for (Member member : group.members()) {
             members.add(new Struct()
-                    .set("MemberId", member.id)
-                    .set("GroupInstanceId", member.instanceId)
-                    .set("ClientId", member.clientId)
-                    .set("ClientHost", member.clientHost)
-                    .set("RebalanceTimeout", member.rebalanceTimeout())
-                    .set("SessionTimeout", member.sessionTimeout())
-                    .set("Subscription", member.metadata(group.protocol()))
-                    .set("Assignment", assignments.getOrDefault(member.id, Member.NOTHING)));
+                    .set(MEMBER_ID, member.id)
+                    .set(GROUP_INSTANCE_ID, member.instanceId)
+                    .set(CLIENT_ID, member.clientId)
+                    .set(CLIENT_HOST, member.clientHost)
+                    .set(REBALANCE_TIMEOUT, member.rebalanceTimeout())
+                    .set(SESSION_TIMEOUT, member.sessionTimeout())
+                    .set(SUBSCRIPTION, member.metadata(group.protocol()))
+                    .set(ASSIGNMENT, assignments.getOrDefault(member.id, Member.NOTHING)));
         }
         return new KeyValue(groupKey(group.id), write(GROUP_VERSION, GROUP_VALUE, new Struct()
-                .set("ProtocolType", group.protocolType() == null ? "" : group.protocolType())
-                .set("Generation", group.generation())
-                .set("Protocol", group.protocol())
-                .set("Leader", group.leader())
-                .set("CurrentStateTimestamp", group.stateSince())
-                .set("Members", members)));
+                .set(PROTOCOL_TYPE, group.protocolType() == null ? "" : group.protocolType())
+                .set(GENERATION, group.generation())
+                .set(PROTOCOL, group.protocol())
+                .set(LEADER_MEMBER, group.leader())
+                .set(CURRENT_STATE_TIMESTAMP, group.stateSince())
+                .set(MEMBERS, members)));
     }
 
     static KeyValue groupRemoved(String group) {
@@ -101,12 +97,12 @@ final class GroupRecords {
     static KeyValue offset(String group, String topic, int partition, CommittedOffset offset) {
         int version = offset.expiresAt() == -1 ? OFFSET_VERSION : EXPIRING_OFFSET_VERSION;
         return new KeyValue(offsetKey(group, topic, partition), write(version, OFFSET_VALUE, new Struct()
-                .set("Offset", offset.offset())
-                .set("LeaderEpoch", offset.leaderEpoch())
-                .set("Metadata", offset.metadata())
-                .set("CommitTimestamp", offset.committedAt())
-                .set("ExpireTimestamp", offset.expiresAt())
-                .set("TopicId", offset.topicId())));
+                .set(OFFSET, offset.offset())
+                .set(LEADER_EPOCH, offset.leaderEpoch())
+                .set(OFFSET_METADATA, offset.metadata())
+                .set(COMMIT_TIMESTAMP, offset.committedAt())
+                .set(EXPIRE_TIMESTAMP, offset.expiresAt())
+                .set(TOPIC_ID, offset.topicId())));
     }
 
     static KeyValue offsetRemoved(String group, String topic, int partition) {
@@ -114,12 +110,12 @@ final class GroupRecords {
     }
 
     private static ByteBuffer groupKey(String group) {
-        return write(GROUP, 0, GROUP_KEY, new Struct().set("Group", group));
+        return write(GROUP_KIND, 0, GROUP_KEY, new Struct().set(GROUP, group));
     }
 
     private static ByteBuffer offsetKey(String group, String topic, int partition) {
-        return write(OFFSET, 0, OFFSET_KEY,
-                new Struct().set("Group", group).set("Topic", topic).set("Partition", partition));
+        return write(OFFSET_KIND, 0, OFFSET_KEY,
+                new Struct().set(GROUP, group).set(TOPIC, topic).set(PARTITION, partition));
     }
 
     private static ByteBuffer write(int version, Schema schema, Struct message) {
@@ -149,27 +145,27 @@ final class GroupRecords {
 
     static CommittedOffset readOffset(ByteBuffer value) {
         Struct offset = read(value.getShort(0), OFFSET_VALUE, value);
-        return new CommittedOffset(offset.int64("Offset"), offset.int32("LeaderEpoch"), offset.string("Metadata"),
-                offset.int64("CommitTimestamp"), offset.int64("ExpireTimestamp"), offset.uuid("TopicId"));
+        return new CommittedOffset(offset.int64(OFFSET), offset.int32(LEADER_EPOCH), offset.string(OFFSET_METADATA),
+                offset.int64(COMMIT_TIMESTAMP), offset.int64(EXPIRE_TIMESTAMP), offset.uuid(TOPIC_ID));
     }
 
     /** 멤버가 쓸 수 있던 방식 중 고른 것만 저장돼 있음 */
     static void restore(Group group, ByteBuffer value) {
         Struct saved = read(value.getShort(0), GROUP_VALUE, value);
-        String protocol = saved.string("Protocol");
+        String protocol = saved.string(PROTOCOL);
         List<Member> members = new ArrayList<>();
-        for (Struct one : saved.structs("Members")) {
-            int session = one.int32("SessionTimeout");
-            int rebalance = one.int32("RebalanceTimeout");
-            Member member = new Member(one.string("MemberId"), one.string("GroupInstanceId"), one.string("ClientId"),
-                    one.string("ClientHost"), List.of(new Member.Protocol(protocol, one.bytes("Subscription"))),
+        for (Struct one : saved.structs(MEMBERS)) {
+            int session = one.int32(SESSION_TIMEOUT);
+            int rebalance = one.int32(REBALANCE_TIMEOUT);
+            Member member = new Member(one.string(MEMBER_ID), one.string(GROUP_INSTANCE_ID), one.string(CLIENT_ID),
+                    one.string(CLIENT_HOST), List.of(new Member.Protocol(protocol, one.bytes(SUBSCRIPTION))),
                     rebalance == -1 ? session : rebalance, session);
-            member.assignment = one.bytes("Assignment");
+            member.assignment = one.bytes(ASSIGNMENT);
             members.add(member);
         }
-        String type = saved.string("ProtocolType");
-        group.restore(type.isEmpty() ? null : type, protocol, saved.int32("Generation"), saved.string("Leader"),
-                saved.int64("CurrentStateTimestamp"), members);
+        String type = saved.string(PROTOCOL_TYPE);
+        group.restore(type.isEmpty() ? null : type, protocol, saved.int32(GENERATION), saved.string(LEADER_MEMBER),
+                saved.int64(CURRENT_STATE_TIMESTAMP), members);
     }
 
     private static Struct read(int version, Schema schema, ByteBuffer bytes) {

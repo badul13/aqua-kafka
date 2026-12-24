@@ -1,5 +1,7 @@
 package aquakafka.broker;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.cluster.ClusterConfig;
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.Controller;
@@ -109,12 +111,12 @@ public final class Node implements AutoCloseable {
      */
     public void createTopic(String name, int partitions) {
         Struct result = broker.handle(new RequestHeader(Api.CREATE_TOPICS, Api.CREATE_TOPICS.maxVersion(), 0, ""),
-                new Struct().set("ValidateOnly", false).set("Topics", List.of(new Struct().set("Name", name)
-                        .set("NumPartitions", partitions).set("ReplicationFactor", (short) -1))), "/127.0.0.1",
-                positions -> { }).join().structs("Topics").getFirst();
-        int error = result.int16("ErrorCode");
+                new Struct().set(VALIDATE_ONLY, false).set(TOPICS, List.of(new Struct().set(NAME, name)
+                        .set(NUM_PARTITIONS, partitions).set(REPLICATION_FACTOR, (short) -1))), "/127.0.0.1",
+                positions -> { }).join().structs(TOPICS).getFirst();
+        int error = result.int16(ERROR_CODE);
         if (error != 0 && error != ErrorCode.TOPIC_ALREADY_EXISTS.code()) {
-            throw new IllegalArgumentException(result.string("ErrorMessage"));
+            throw new IllegalArgumentException(result.string(ERROR_MESSAGE));
         }
     }
 

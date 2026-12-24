@@ -10,6 +10,8 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
 import java.util.zip.CRC32C;
 
 /** 레코드 배치 하나 - 클라이언트가 보낸 모양 그대로 파일에 저장 (DefaultRecordBatch, magic 2) */
@@ -48,13 +50,13 @@ public final class RecordBatch {
     /**
      * in 의 다음 배치 - 원본 바이트를 가리킴 (ByteBufferLogInputStream)
      *
-     * @return 남은 바이트가 배치 하나에 모자라면 null
+     * @return 남은 바이트가 배치 하나에 모자라면 없음
      * @throws BatchRejected 길이·형식 번호가 있을 수 없는 값
      */
-    public static RecordBatch next(ByteBuffer in) {
+    public static Optional<RecordBatch> next(ByteBuffer in) {
         int start = in.position();
         if (in.remaining() < BatchFormat.PREFIX_SIZE) {
-            return null;
+            return Optional.empty();
         }
         int length = in.getInt(start + LENGTH_AT);
         if (length < MIN_LENGTH) {
@@ -62,18 +64,24 @@ public final class RecordBatch {
                     + " is less than the minimum record overhead (" + MIN_LENGTH + ")");
         }
         if (in.remaining() <= MAGIC_AT) {
-            return null;
+            return Optional.empty();
         }
         byte magic = in.get(start + MAGIC_AT);
         if (magic < 0 || magic > MAGIC) {
             throw new BatchRejected(ErrorCode.CORRUPT_MESSAGE, "Invalid magic found in record: " + magic);
         }
         if (length > in.remaining() - BatchFormat.PREFIX_SIZE) {
-            return null;
+            return Optional.empty();
         }
         RecordBatch batch = new RecordBatch(in.slice(start, BatchFormat.PREFIX_SIZE + length));
         in.position(start + BatchFormat.PREFIX_SIZE + length);
-        return batch;
+        return Optional.of(batch);
+    }
+
+    /** in 에 남은 온전한 배치들 - 하나씩 꺼낼 때마다 읽음 */
+    public static Iterable<RecordBatch> all(ByteBuffer in) {
+        return () -> Stream.iterate(next(in), Optional::isPresent, before -> next(in))
+                .map(Optional::orElseThrow).iterator();
     }
 
     /** 브로커가 직접 쓰는 배치 - 압축 없음, 시각은 모두 같음 (MemoryRecordsBuilder) */
@@ -125,7 +133,7 @@ public final class RecordBatch {
 
     /** @throws IOException 브로커가 풀 수 없는 압축이거나 내용이 깨짐 */
     public List<KeyValue> records() throws IOException {
-        if (compression() == null || !compression().readable()) {
+        if (!compression().readable()) {
             throw new IOException("풀 수 없는 압축");
         }
         List<KeyValue> records = new ArrayList<>();
@@ -206,10 +214,8 @@ public final class RecordBatch {
         return baseSequence() + lastOffsetDelta() & Integer.MAX_VALUE;
     }
 
-    /** 모르는 번호면 null */
     Compression compression() {
-        int id = attributes() & BatchFormat.COMPRESSION_MASK;
-        return id < Compression.values().length ? Compression.values()[id] : null;
+        return Compression.of(attributes() & BatchFormat.COMPRESSION_MASK);
     }
 
     boolean logAppendTime() {

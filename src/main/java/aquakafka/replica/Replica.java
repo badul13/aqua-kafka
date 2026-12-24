@@ -1,5 +1,7 @@
 package aquakafka.replica;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.ReplicationConfig;
 import aquakafka.protocol.ErrorCode;
@@ -14,6 +16,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,8 +73,12 @@ public final class Replica {
         LEADER_CHANGED
     }
 
-    /** 팔로워가 이어서 가져올 자리 */
-    record Next(int leaderEpoch, long offset) {
+    /**
+     * 팔로워가 이어서 가져올 자리
+     *
+     * @param lastEpoch 마지막 메시지의 리더 교체 횟수 - 리더가 자기 것과 이어지는지 확인
+     */
+    record Next(int leaderEpoch, long offset, int lastEpoch) {
     }
 
     private final int nodeId;
@@ -126,6 +133,11 @@ public final class Replica {
         return leading;
     }
 
+    /** 그때의 리더가 지금도 그대로인지 */
+    public synchronized boolean leads(int leaderEpoch) {
+        return leading && assigned.leaderEpoch() == leaderEpoch;
+    }
+
     /** 따라갈 브로커 - 자신이 리더거나 맡은 브로커가 없으면 -1 */
     synchronized int leader() {
         return leading ? ClusterImage.NO_LEADER : assigned.leader();
@@ -154,6 +166,7 @@ public final class Replica {
         if (newTerm) {
             followers.clear();
             leaderSince = log.endOffset();
+            beginTerm(next.leaderEpoch());
         }
         followers.keySet().retainAll(next.replicas());
         for (int id : next.replicas()) {
@@ -166,6 +179,15 @@ public final class Replica {
     }
 
     // ── 리더 ─────────────────────────────────────────────
+
+    /** 이 리더의 메시지가 시작하는 자리 - 여기부터 뒤가 다른 사본은 옛 리더가 확정하지 못한 것 */
+    private void beginTerm(int leaderEpoch) {
+        try {
+            log.beginEpoch(leaderEpoch);
+        } catch (IOException e) {
+            System.err.printf("[aqua-kafka] %s 리더 교체 기록 실패: %s%n", log, e);
+        }
+    }
 
     private int minIsr() {
         return Math.min(config.minIsr(), assigned.replicas().size());
@@ -210,15 +232,17 @@ public final class Replica {
     /**
      * 팔로워가 offset 부터 가져감 - 그 앞까지는 저장했다는 뜻 (updateFollowerFetchState)
      *
-     * @param leaderEnd 가져갈 때 이 로그의 끝
+     * @param leaderEpoch 가져간 쪽이 아는 리더 교체 횟수
+     * @param leaderEnd   가져갈 때 이 로그의 끝
      */
-    public void fetched(int broker, long brokerEpoch, long offset, long leaderEnd) {
-        IsrChange change;
+    public void fetched(int broker, long brokerEpoch, int leaderEpoch, long offset, long leaderEnd) {
+        Optional<IsrChange> change;
         boolean advanced;
         synchronized (this) {
             Follower before = followers.get(broker);
-            // 껐다 켜기 전에 보낸 요청이 늦게 온 것이면 무시
-            if (!leading || before == null || brokerEpoch < before.brokerEpoch) {
+            // 껐다 켜기 전이나 리더가 바뀌기 전에 보낸 요청이 늦게 온 것이면 무시
+            if (!leading || before == null || brokerEpoch < before.brokerEpoch
+                    || leaderEpoch != assigned.leaderEpoch()) {
                 return;
             }
             Follower after = before.fetched(offset, brokerEpoch, now(), leaderEnd);
@@ -226,9 +250,7 @@ public final class Replica {
             change = expand(broker, after);
             advanced = after.endOffset != before.endOffset && advance();
         }
-        if (change != null) {
-            changes.accept(change);
-        }
+        change.ifPresent(changes);
         if (advanced) {
             changed();
         }
@@ -236,8 +258,8 @@ public final class Replica {
 
     /** 컨트롤러가 isr 로 받아 줄 브로커 - 켜져 있고, 껐다 켠 뒤의 것이 맞음 */
     private boolean eligible(int broker, long brokerEpoch) {
-        ClusterImage.Member member = cluster.get().member(broker);
-        return member != null && member.active() && member.epoch() == brokerEpoch;
+        return cluster.get().member(broker).filter(ClusterImage.Member::active)
+                .filter(member -> member.epoch() == brokerEpoch).isPresent();
     }
 
     private Set<Integer> maximalIsr() {
@@ -245,14 +267,14 @@ public final class Replica {
     }
 
     /** 확정된 데까지 따라잡은 사본을 isr 로 (maybeExpandIsr) */
-    private IsrChange expand(int broker, Follower follower) {
+    private Optional<IsrChange> expand(int broker, Follower follower) {
         if (pending != null || assigned.isr().contains(broker) || !eligible(broker, follower.brokerEpoch)
                 || follower.endOffset < Math.max(log.highWatermark(), leaderSince)) {
-            return null;
+            return Optional.empty();
         }
         Set<Integer> isr = new HashSet<>(assigned.isr());
         isr.add(broker);
-        return propose(isr, isr);
+        return Optional.of(propose(isr, isr));
     }
 
     /** 뒤처진 사본을 isr 에서 뺌 - 확정이 그 사본을 기다리며 멈추지 않게 (maybeShrinkIsr) */
@@ -290,14 +312,14 @@ public final class Replica {
     /** @param answer 컨트롤러가 받아들인 뒤의 파티션 */
     void accepted(IsrChange change, Struct answer) {
         synchronized (this) {
-            if (pending != change || answer.int32("LeaderEpoch") != assigned.leaderEpoch()
-                    || answer.int32("PartitionEpoch") < assigned.epoch()) {
+            if (pending != change || answer.int32(LEADER_EPOCH) != assigned.leaderEpoch()
+                    || answer.int32(PARTITION_EPOCH) < assigned.epoch()) {
                 return;
             }
             pending = null;
             assigned = new ClusterImage.Partition(assigned.index(), assigned.replicas(),
-                    List.copyOf(answer.int32s("Isr")), assigned.leader(), assigned.leaderEpoch(),
-                    answer.int32("PartitionEpoch"));
+                    List.copyOf(answer.int32s(ISR)), assigned.leader(), assigned.leaderEpoch(),
+                    answer.int32(PARTITION_EPOCH));
             advance();
         }
         changed();
@@ -351,14 +373,18 @@ public final class Replica {
 
     // ── 팔로워 ───────────────────────────────────────────
 
-    /** 이어서 가져올 자리 - 따라갈 브로커가 아니면 null */
-    synchronized Next next(int leader) {
-        return leading || assigned.leader() != leader ? null : new Next(assigned.leaderEpoch(), log.endOffset());
+    /** 이어서 가져올 자리 - 따라갈 브로커가 아니면 없음 */
+    synchronized Optional<Next> next(int leader) {
+        return leading || assigned.leader() != leader ? Optional.empty() : Optional.of(next());
+    }
+
+    private Next next() {
+        return new Next(assigned.leaderEpoch(), log.endOffset(), log.lastEpoch());
     }
 
     /** 그 사이에 리더가 바뀌었으면 옛 리더의 것 */
     private boolean outdated(Next from) {
-        return leading || assigned.leaderEpoch() != from.leaderEpoch || log.endOffset() != from.offset;
+        return leading || !next().equals(from);
     }
 
     /**
@@ -368,23 +394,45 @@ public final class Replica {
      */
     synchronized void copy(Next from, ByteBuffer records, long highWatermark) throws IOException {
         if (!outdated(from)) {
-            log.appendCopied(records);
+            log.appendCopied(records, from.leaderEpoch);
             log.highWatermark(highWatermark);
         }
     }
 
+    /**
+     * 옛 리더에게서 받았거나 리더일 때 썼지만 확정되지 못한 끝을 잘라 냄 - 새 리더에는 없음
+     *
+     * @param leader 새 리더와 같을 수 있는 끝
+     * @return 바뀐 것이 있으면 true
+     */
+    boolean truncate(Next from, PartitionLog.EpochEnd leader) throws IOException {
+        return replace(from, "리더에 없는 끝을 버림", () -> log.truncateTo(log.commonEnd(leader)));
+    }
+
     /** 리더보다 앞서 있던 끝을 잘라 냄 */
-    synchronized void truncate(Next from, long offset) throws IOException {
-        if (!outdated(from)) {
-            log.truncateTo(offset);
-        }
+    boolean truncate(Next from, long offset) throws IOException {
+        return replace(from, "리더보다 앞선 끝을 버림", () -> log.truncateTo(offset));
     }
 
     /** 이어 붙일 메시지가 리더에서 이미 지워짐 - 남은 첫 메시지부터 새로 */
-    synchronized void restart(Next from, long offset) throws IOException {
-        if (!outdated(from)) {
-            log.restartAt(offset);
+    boolean restart(Next from, long offset) throws IOException {
+        return replace(from, "리더에서 이미 지워진 자리라 새로 시작", () -> log.restartAt(offset));
+    }
+
+    private interface Work {
+        void run() throws IOException;
+    }
+
+    private synchronized boolean replace(Next from, String reason, Work work) throws IOException {
+        if (outdated(from)) {
+            return true;
         }
+        work.run();
+        Next after = next();
+        if (after.offset != from.offset) {
+            System.out.printf("[aqua-kafka] %s %s · 끝 %d → %d%n", log, reason, from.offset, after.offset);
+        }
+        return !after.equals(from);
     }
 
     // ── 기다리는 쪽 ──────────────────────────────────────

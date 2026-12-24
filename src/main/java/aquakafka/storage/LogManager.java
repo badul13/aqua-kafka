@@ -99,9 +99,12 @@ public final class LogManager implements AutoCloseable {
         return log;
     }
 
-    /** 컨트롤러의 로그 - 지우지 않고, 열 때마다 전부 다시 검사하므로 뒤에서 하는 일에서 제외 (KafkaMetadataLog) */
+    /**
+     * 컨트롤러의 로그 - 지우지 않고, 열 때마다 전부 다시 검사하므로 뒤에서 하는 일에서 제외 (KafkaMetadataLog)
+     * 파일 크기는 토픽의 설정과 따로 - 파티션이 많으면 한 번에 바뀌는 기록도 커서 (metadata.log.segment.bytes)
+     */
     public PartitionLog openMetadata(Path directory) throws IOException {
-        return PartitionLog.open(directory, config.keepingAll(config.segmentBytes()), 0, background);
+        return PartitionLog.open(directory, config.keepingAll(LogConfig.DEFAULT.segmentBytes()), 0, background);
     }
 
     public void add(PartitionLog log) {

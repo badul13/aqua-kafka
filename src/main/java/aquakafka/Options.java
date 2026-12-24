@@ -51,6 +51,7 @@ final class Options {
     String clusterId;
     int sessionTimeout = ClusterConfig.SESSION_TIMEOUT;
     int heartbeatInterval = ClusterConfig.HEARTBEAT_INTERVAL;
+    long balanceSeconds = TimeUnit.MILLISECONDS.toSeconds(ClusterConfig.BALANCE_INTERVAL);
     Path logDir = Path.of("data");
     int numPartitions = 1;
     int defaultReplicas = ReplicationConfig.DEFAULT.defaultReplicas();
@@ -97,6 +98,8 @@ final class Options {
                         options.sessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
                 case "--broker-heartbeat-interval-ms" ->
                         options.heartbeatInterval = number(name, value(name, words), 1, Integer.MAX_VALUE);
+                case "--leader-imbalance-check-interval-seconds" ->
+                        options.balanceSeconds = number(name, value(name, words), 1, Integer.MAX_VALUE);
                 case "--log-dir" -> options.logDir = path(name, value(name, words));
                 case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
                 case "--default-replication-factor" ->
@@ -171,7 +174,7 @@ final class Options {
         int colon = text.lastIndexOf(':');
         String name = colon < 0 ? text : text.substring(0, colon);
         int partitions = colon < 0 ? -1 : number("--topic", text.substring(colon + 1), 1, 10_000);
-        if (TopicNames.problem(name) != null || name.equals(TopicNames.CLUSTER_METADATA)) {
+        if (TopicNames.problem(name).isPresent() || name.equals(TopicNames.CLUSTER_METADATA)) {
             throw new Invalid("--topic 에 쓸 수 없는 이름: " + name);
         }
         if (topics.putIfAbsent(name, partitions) != null) {
@@ -183,8 +186,9 @@ final class Options {
     Node.Config nodeConfig(int port) {
         ClusterConfig cluster = new ClusterConfig(nodeId, voters.isEmpty()
                 ? List.of(new Voter(nodeId, advertisedHost, port)) : voters, QuorumTiming.DEFAULT, sessionTimeout,
-                heartbeatInterval, numPartitions, new ReplicationConfig(defaultReplicas, offsetsReplicas, minIsr,
-                lagTimeMax, ReplicationConfig.FETCH_WAIT, ReplicationConfig.FETCH_BACKOFF));
+                heartbeatInterval, TimeUnit.SECONDS.toMillis(balanceSeconds), numPartitions,
+                new ReplicationConfig(defaultReplicas, offsetsReplicas, minIsr, lagTimeMax,
+                        ReplicationConfig.FETCH_WAIT, ReplicationConfig.FETCH_BACKOFF));
         LogConfig log = new LogConfig(segmentBytes, rollMillis, retentionBytes, retentionMillis, retentionCheckMillis,
                 LogConfig.DEFAULT.indexIntervalBytes());
         return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig());

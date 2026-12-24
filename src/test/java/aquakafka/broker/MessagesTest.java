@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,25 +62,26 @@ class MessagesTest {
     }
 
     private Struct produce(int partition, ByteBuffer records) {
-        return send(Api.PRODUCE, 12, new Struct().set("Acks", (short) 1).set("TimeoutMs", 1000)
-                .set("TopicData", List.of(new Struct().set("Name", "t").set("TopicId", Uuids.ZERO)
-                        .set("PartitionData", List.of(new Struct().set("Index", partition).set("Records", records))))))
-                .join().structs("Responses").getFirst().structs("PartitionResponses").getFirst();
+        return send(Api.PRODUCE, 12, new Struct().set(ACKS, (short) 1).set(TIMEOUT_MS, 1000)
+                .set(TOPIC_DATA, List.of(new Struct().set(NAME, "t").set(TOPIC_ID, Uuids.ZERO)
+                        .set(PARTITION_DATA, List.of(new Struct().set(INDEX, partition).set(RECORDS, records))))))
+                .join().structs(RESPONSES).getFirst().structs(PARTITION_RESPONSES).getFirst();
     }
 
     private CompletableFuture<Struct> fetch(int maxWait, int minBytes, long... offsets) {
         List<Struct> partitions = IntStream.range(0, offsets.length)
-                .mapToObj(i -> new Struct().set("Partition", i).set("CurrentLeaderEpoch", -1)
-                        .set("FetchOffset", offsets[i]).set("PartitionMaxBytes", 1 << 20)).toList();
-        return send(Api.FETCH, 12, new Struct().set("MaxWaitMs", maxWait).set("MinBytes", minBytes)
-                .set("MaxBytes", 1 << 20).set("IsolationLevel", (byte) 0).set("SessionId", 0).set("SessionEpoch", -1)
-                .set("Topics", List.of(new Struct().set("Topic", "t").set("TopicId", Uuids.ZERO)
-                        .set("Partitions", partitions))));
+                .mapToObj(i -> new Struct().set(PARTITION, i).set(CURRENT_LEADER_EPOCH, -1)
+                        .set(FETCH_OFFSET, offsets[i]).set(LAST_FETCHED_EPOCH, -1)
+                        .set(PARTITION_MAX_BYTES, 1 << 20)).toList();
+        return send(Api.FETCH, 12, new Struct().set(MAX_WAIT_MS, maxWait).set(MIN_BYTES, minBytes)
+                .set(MAX_BYTES, 1 << 20).set(ISOLATION_LEVEL, (byte) 0).set(SESSION_ID, 0).set(SESSION_EPOCH, -1)
+                .set(TOPICS, List.of(new Struct().set(TOPIC, "t").set(TOPIC_ID, Uuids.ZERO)
+                        .set(PARTITIONS, partitions))));
     }
 
     private static List<Integer> sizes(Struct response) {
-        return response.structs("Responses").getFirst().structs("Partitions").stream()
-                .map(partition -> partition.records("Records").remaining()).toList();
+        return response.structs(RESPONSES).getFirst().structs(PARTITIONS).stream()
+                .map(partition -> partition.bytes(RECORDS).remaining()).toList();
     }
 
     @Test
@@ -87,7 +89,7 @@ class MessagesTest {
         CompletableFuture<Struct> waiting = fetch(FOREVER, 1, 0, 0);
         assertFalse(waiting.isDone());
         ByteBuffer batch = Batches.of(1, "hello");
-        assertEquals(0L, produce(1, batch).int64("BaseOffset"));
+        assertEquals(0L, produce(1, batch).int64(BASE_OFFSET));
         assertEquals(List.of(0, batch.capacity()), sizes(waiting.join()));
     }
 
@@ -111,9 +113,9 @@ class MessagesTest {
 
     @Test
     void 끝을_넘어간_오프셋은_기다리지_않음() {
-        Struct partition = fetch(FOREVER, 1, 5).join().structs("Responses").getFirst()
-                .structs("Partitions").getFirst();
-        assertEquals(ErrorCode.OFFSET_OUT_OF_RANGE.code(), (short) partition.int16("ErrorCode"));
+        Struct partition = fetch(FOREVER, 1, 5).join().structs(RESPONSES).getFirst()
+                .structs(PARTITIONS).getFirst();
+        assertEquals(ErrorCode.OFFSET_OUT_OF_RANGE.code(), (short) partition.int16(ERROR_CODE));
     }
 
     @Test
@@ -122,10 +124,10 @@ class MessagesTest {
         produce(0, batch);
         node.close();
         open();
-        ByteBuffer read = fetch(0, 1, 0).join().structs("Responses").getFirst().structs("Partitions").getFirst()
-                .records("Records");
+        ByteBuffer read = fetch(0, 1, 0).join().structs(RESPONSES).getFirst().structs(PARTITIONS).getFirst()
+                .bytes(RECORDS);
         assertEquals(batch.slice(21, batch.capacity() - 21), read.slice(21, read.remaining() - 21));
-        assertEquals(2L, produce(0, batch).int64("BaseOffset"));
+        assertEquals(2L, produce(0, batch).int64(BASE_OFFSET));
     }
 
     @Test
@@ -141,10 +143,10 @@ class MessagesTest {
 
     @Test
     void 발급한_프로듀서_번호는_매번_다름() {
-        Struct request = new Struct().set("TransactionalId", null).set("ProducerId", -1L)
-                .set("ProducerEpoch", (short) -1);
+        Struct request = new Struct().set(TRANSACTIONAL_ID, null).set(PRODUCER_ID, -1L)
+                .set(PRODUCER_EPOCH, (short) -1);
         long[] ids = new long[3];
-        Arrays.setAll(ids, i -> send(Api.INIT_PRODUCER_ID, 4, request).join().int64("ProducerId"));
+        Arrays.setAll(ids, i -> send(Api.INIT_PRODUCER_ID, 4, request).join().int64(PRODUCER_ID));
         assertEquals(3, Arrays.stream(ids).distinct().count());
     }
 

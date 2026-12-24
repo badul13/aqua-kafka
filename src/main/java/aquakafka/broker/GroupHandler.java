@@ -1,11 +1,13 @@
 package aquakafka.broker;
 
+import static aquakafka.protocol.FieldNames.*;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupCoordinator;
 import aquakafka.protocol.ErrorCode;
+import aquakafka.protocol.FieldName;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -33,8 +36,20 @@ final class GroupHandler {
     /** 그룹 전체의 오류를 따로 적는 첫 버전 */
     private static final int GROUP_ERROR_VERSION = 2;
 
-    /** @param broker 맡은 브로커 - 오류면 null */
-    private record Located(ErrorCode error, ClusterImage.Member broker) {
+    /** @param id 맡은 브로커 - 오류면 -1 */
+    private record Located(ErrorCode error, int id, String host, int port) {
+
+        static Located refused(ErrorCode error) {
+            return new Located(error, -1, "", -1);
+        }
+
+        static Located at(ClusterImage.Member broker) {
+            return new Located(ErrorCode.NONE, broker.id(), broker.host(), broker.port());
+        }
+
+        Struct answer() {
+            return new Struct().error(error).set(NODE_ID, id).set(HOST, host).set(PORT, port);
+        }
     }
 
     private final Topics topics;
@@ -49,15 +64,15 @@ final class GroupHandler {
     }
 
     Struct findCoordinator(int version, Struct body) {
-        int type = body.int8("KeyType");
+        int type = body.int8(KEY_TYPE);
         if (version < MANY_KEYS_VERSION) {
-            Located found = locate(type, body.string("Key"));
-            return coordinator(found).set("ErrorMessage", message(found.error));
+            Located found = locate(type, body.string(KEY));
+            return found.answer().set(ERROR_MESSAGE, message(found.error));
         }
         boolean known = type >= GROUP_KEY && type <= SHARE_KEY;
-        return new Struct().set("Coordinators", body.strings("CoordinatorKeys").stream().map(key -> {
+        return new Struct().set(COORDINATORS, body.strings(COORDINATOR_KEYS).stream().map(key -> {
             Located found = locate(type, key);
-            return coordinator(found).set("Key", key).set("ErrorMessage", known ? "" : message(found.error));
+            return found.answer().set(KEY, key).set(ERROR_MESSAGE, known ? "" : message(found.error));
         }).toList());
     }
 
@@ -65,27 +80,21 @@ final class GroupHandler {
     private Located locate(int type, String key) {
         if (type == TRANSACTION_KEY) {
             // 트랜잭션 없음 - 번호 발급(InitProducerId)과 같은 거절, 클라이언트가 계속 다시 묻지 않게
-            return new Located(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED, null);
+            return Located.refused(ErrorCode.TRANSACTIONAL_ID_AUTHORIZATION_FAILED);
         }
         if (type != GROUP_KEY) {
-            return new Located(ErrorCode.INVALID_REQUEST, null);
+            return Located.refused(ErrorCode.INVALID_REQUEST);
         }
-        Topic offsets = topics.get(TopicNames.CONSUMER_OFFSETS);
-        if (offsets == null) {
+        Optional<Topic> offsets = topics.get(TopicNames.CONSUMER_OFFSETS);
+        if (offsets.isEmpty()) {
             // 자동 생성을 껐어도 - 이번 응답은 "아직", 다시 물을 때부터 있음
             create.accept(TopicNames.CONSUMER_OFFSETS);
-            return new Located(ErrorCode.COORDINATOR_NOT_AVAILABLE, null);
+            return Located.refused(ErrorCode.COORDINATOR_NOT_AVAILABLE);
         }
-        int partition = GroupCoordinator.partitionOf(key, offsets.partitions().size());
-        ClusterImage.Member leader = topics.cluster().member(offsets.partition(partition).leader());
-        return leader == null || leader.fenced() ? new Located(ErrorCode.COORDINATOR_NOT_AVAILABLE, null)
-                : new Located(ErrorCode.NONE, leader);
-    }
-
-    private static Struct coordinator(Located found) {
-        boolean ok = found.broker != null;
-        return new Struct().error(found.error).set("NodeId", ok ? found.broker.id() : -1)
-                .set("Host", ok ? found.broker.host() : "").set("Port", ok ? found.broker.port() : -1);
+        List<Topic.Partition> partitions = offsets.get().partitions();
+        int leader = partitions.get(GroupCoordinator.partitionOf(key, partitions.size())).leader();
+        return topics.cluster().member(leader).filter(ClusterImage.Member::alive).map(Located::at)
+                .orElseGet(() -> Located.refused(ErrorCode.COORDINATOR_NOT_AVAILABLE));
     }
 
     /** 문구까지 답하는 경우만 (Errors.message) */
@@ -101,28 +110,28 @@ final class GroupHandler {
 
     CompletableFuture<Struct> commit(int version, Struct body) {
         Results results = new Results(version >= TOPIC_ID_VERSION);
-        List<Struct> valid = existing(body.structs("Topics"), version >= TOPIC_ID_VERSION, results);
+        List<Struct> valid = existing(body.structs(TOPICS), version >= TOPIC_ID_VERSION, results);
         if (valid.isEmpty()) {
-            return completedFuture(new Struct().set("Topics", results.topics()));
+            return completedFuture(new Struct().set(TOPICS, results.topics()));
         }
-        return groups.commit(version, new Struct().set("GroupId", body.string("GroupId"))
-                .set("GenerationIdOrMemberEpoch", body.int32("GenerationIdOrMemberEpoch"))
-                .set("MemberId", body.string("MemberId")).set("GroupInstanceId", body.string("GroupInstanceId"))
-                .set("RetentionTimeMs", body.int64("RetentionTimeMs")).set("Topics", valid)).thenApply(committed -> {
+        return groups.commit(version, new Struct().set(GROUP_ID, body.string(GROUP_ID))
+                .set(GENERATION_ID_OR_MEMBER_EPOCH, body.int32(GENERATION_ID_OR_MEMBER_EPOCH))
+                .set(MEMBER_ID, body.string(MEMBER_ID)).set(GROUP_INSTANCE_ID, body.string(GROUP_INSTANCE_ID))
+                .set(RETENTION_TIME_MS, body.int64(RETENTION_TIME_MS)).set(TOPICS, valid)).thenApply(committed -> {
             results.addAll(committed);
-            return new Struct().set("Topics", results.topics());
+            return new Struct().set(TOPICS, results.topics());
         });
     }
 
     CompletableFuture<Struct> delete(Struct body) {
         Results results = new Results(false);
-        List<Struct> valid = existing(body.structs("Topics"), false, results);
-        return groups.deleteOffsets(body.string("GroupId"), valid).thenApply(response -> {
-            if (response.int16("ErrorCode") != 0) {
+        List<Struct> valid = existing(body.structs(TOPICS), false, results);
+        return groups.deleteOffsets(body.string(GROUP_ID), valid).thenApply(response -> {
+            if (response.int16(ERROR_CODE) != 0) {
                 return response;
             }
-            results.addAll(response.structs("Topics"));
-            return response.set("Topics", results.topics());
+            results.addAll(response.structs(TOPICS));
+            return response.set(TOPICS, results.topics());
         });
     }
 
@@ -135,21 +144,21 @@ final class GroupHandler {
     private List<Struct> existing(List<Struct> requested, boolean byId, Results results) {
         List<Struct> valid = new ArrayList<>();
         for (Struct request : requested) {
-            Topic topic = byId ? topics.get(request.uuid("TopicId")) : topics.get(request.string("Name"));
+            Optional<Topic> topic = byId ? topics.get(request.uuid(TOPIC_ID)) : topics.get(request.string(NAME));
             List<Struct> partitions = new ArrayList<>();
-            for (Struct partition : request.structs("Partitions")) {
-                int index = partition.int32("PartitionIndex");
-                if (topic != null && topic.partition(index) != null) {
+            for (Struct partition : request.structs(PARTITIONS)) {
+                int index = partition.int32(PARTITION_INDEX);
+                if (topic.flatMap(found -> found.partition(index)).isPresent()) {
                     partitions.add(partition);
                 } else {
-                    results.add(request, new Struct().set("PartitionIndex", index)
-                            .error(topic == null && byId ? ErrorCode.UNKNOWN_TOPIC_ID
+                    results.add(request, new Struct().set(PARTITION_INDEX, index)
+                            .error(topic.isEmpty() && byId ? ErrorCode.UNKNOWN_TOPIC_ID
                                     : ErrorCode.UNKNOWN_TOPIC_OR_PARTITION));
                 }
             }
             if (!partitions.isEmpty()) {
-                valid.add(new Struct().set("Name", topic.name()).set("TopicId", topic.id())
-                        .set("Partitions", partitions));
+                valid.add(new Struct().set(NAME, topic.get().name()).set(TOPIC_ID, topic.get().id())
+                        .set(PARTITIONS, partitions));
             }
         }
         return valid;
@@ -158,17 +167,17 @@ final class GroupHandler {
     /** 토픽별 결과 - 오류가 있던 토픽이 먼저, 같은 토픽의 파티션은 한데 (OffsetCommitResponse.Builder) */
     private static final class Results {
 
-        private final String key;
+        private final FieldName<?> key;
         private final Map<Object, Struct> failed = new LinkedHashMap<>();
         private List<Struct> succeeded = List.of();
 
         private Results(boolean byId) {
-            key = byId ? "TopicId" : "Name";
+            key = byId ? TOPIC_ID : NAME;
         }
 
         private void add(Struct topic, Struct partition) {
-            failed.computeIfAbsent(topic.only(key), same -> topic.only(key).set("Partitions", new ArrayList<>()))
-                    .structs("Partitions").add(partition);
+            failed.computeIfAbsent(topic.only(key), same -> topic.only(key).set(PARTITIONS, new ArrayList<>()))
+                    .structs(PARTITIONS).add(partition);
         }
 
         private void addAll(List<Struct> results) {
@@ -182,9 +191,9 @@ final class GroupHandler {
             for (Struct topic : succeeded) {
                 Struct same = failed.putIfAbsent(topic.only(key), topic);
                 if (same != null) {
-                    List<Struct> partitions = new ArrayList<>(same.structs("Partitions"));
-                    partitions.addAll(topic.structs("Partitions"));
-                    same.set("Partitions", partitions);
+                    List<Struct> partitions = new ArrayList<>(same.structs(PARTITIONS));
+                    partitions.addAll(topic.structs(PARTITIONS));
+                    same.set(PARTITIONS, partitions);
                 }
             }
             return List.copyOf(failed.values());
@@ -193,60 +202,59 @@ final class GroupHandler {
 
     CompletableFuture<Struct> fetch(int version, Struct body) {
         if (version >= MANY_GROUPS_VERSION) {
-            return GroupCoordinator.all(body.structs("Groups").stream()
-                    .map(group -> fetch(version, group.string("GroupId"), group.structs("Topics"))
-                            .thenApply(found -> found.set("GroupId", group.string("GroupId")))).toList())
-                    .thenApply(found -> new Struct().set("Groups", found));
+            return GroupCoordinator.all(body.structs(GROUPS).stream()
+                    .map(group -> fetch(version, group.string(GROUP_ID), group.structs(TOPICS))
+                            .thenApply(found -> found.set(GROUP_ID, group.string(GROUP_ID)))).toList())
+                    .thenApply(found -> new Struct().set(GROUPS, found));
         }
-        return fetch(version, body.string("GroupId"), body.structs("Topics"));
+        return fetch(version, body.string(GROUP_ID), body.structs(TOPICS));
     }
 
     /** @param asked null 이면 커밋한 것 전부 */
     private CompletableFuture<Struct> fetch(int version, String groupId, List<Struct> asked) {
         boolean byId = version >= TOPIC_ID_VERSION;
-        List<Struct> known = asked;
         List<Struct> unknown = new ArrayList<>();
-        if (byId && asked != null) {
-            known = new ArrayList<>();
-            for (Struct topic : asked) {
-                String name = topics.nameOf(topic.uuid("TopicId"));
-                if (name == null) {
-                    unknown.add(failed(topic, ErrorCode.UNKNOWN_TOPIC_ID));
-                } else {
-                    known.add(new Struct().set("Name", name).set("TopicId", topic.uuid("TopicId"))
-                            .set("PartitionIndexes", topic.int32s("PartitionIndexes")));
-                }
-            }
-        }
+        List<Struct> known = byId && asked != null ? named(asked, unknown) : asked;
         return groups.fetch(groupId, known).thenApply(response -> found(version, asked, unknown, response));
+    }
+
+    /** @param unknown 번호를 모르는 토픽의 결과를 담을 곳 */
+    private List<Struct> named(List<Struct> asked, List<Struct> unknown) {
+        List<Struct> known = new ArrayList<>();
+        for (Struct topic : asked) {
+            topics.nameOf(topic.uuid(TOPIC_ID)).ifPresentOrElse(name -> known.add(new Struct().set(NAME, name)
+                            .set(TOPIC_ID, topic.uuid(TOPIC_ID))
+                            .set(PARTITION_INDEXES, topic.int32s(PARTITION_INDEXES))),
+                    () -> unknown.add(failed(topic, ErrorCode.UNKNOWN_TOPIC_ID)));
+        }
+        return known;
     }
 
     /** @param unknown 번호를 모르는 토픽의 결과 */
     private Struct found(int version, List<Struct> asked, List<Struct> unknown, Struct response) {
         boolean byId = version >= TOPIC_ID_VERSION;
-        int error = response.int16("ErrorCode");
+        int error = response.int16(ERROR_CODE);
         if (error != 0) {
-            return version >= GROUP_ERROR_VERSION ? response : new Struct().set("Topics",
+            return version >= GROUP_ERROR_VERSION ? response : new Struct().set(TOPICS,
                     asked.stream().map(topic -> failed(topic, ErrorCode.of(error))).toList());
         }
-        List<Struct> found = new ArrayList<>(response.structs("Topics"));
+        List<Struct> found = new ArrayList<>(response.structs(TOPICS));
         if (byId && asked == null) {
-            found.forEach(topic -> topic.set("TopicId", idOf(topic.string("Name"))));
+            found.forEach(topic -> topic.set(TOPIC_ID, idOf(topic.string(NAME))));
             // 번호로만 답하는 버전 - 지워진 토픽은 가리킬 방법이 없음
-            found.removeIf(topic -> topic.uuid("TopicId").equals(Uuids.ZERO));
+            found.removeIf(topic -> topic.uuid(TOPIC_ID).equals(Uuids.ZERO));
         }
         found.addAll(unknown);
-        return response.set("Topics", found);
+        return response.set(TOPICS, found);
     }
 
     private UUID idOf(String name) {
-        Topic topic = topics.get(name);
-        return topic == null ? Uuids.ZERO : topic.id();
+        return topics.get(name).map(Topic::id).orElse(Uuids.ZERO);
     }
 
     private static Struct failed(Struct topic, ErrorCode error) {
-        return topic.only("Name", "TopicId").set("Partitions", topic.int32s("PartitionIndexes").stream()
-                .map(partition -> new Struct().error(error).set("PartitionIndex", partition)
-                        .set("CommittedOffset", -1L).set("Metadata", "")).toList());
+        return topic.only(NAME, TOPIC_ID).set(PARTITIONS, topic.int32s(PARTITION_INDEXES).stream()
+                .map(partition -> new Struct().error(error).set(PARTITION_INDEX, partition)
+                        .set(COMMITTED_OFFSET, -1L).set(OFFSET_METADATA, "")).toList());
     }
 }

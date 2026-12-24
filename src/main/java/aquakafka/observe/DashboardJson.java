@@ -1,5 +1,7 @@
 package aquakafka.observe;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.broker.Broker;
 import aquakafka.broker.ReadPosition;
 import aquakafka.broker.Topic;
@@ -11,9 +13,12 @@ import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Spans;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
+import aquakafka.replica.Replica;
+import aquakafka.storage.PartitionLog;
 
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 
 /** 화면으로 보내는 JSON - 모양은 dashboard/src/types.ts 와 1:1 */
 final class DashboardJson {
@@ -105,8 +110,9 @@ final class DashboardJson {
             Json.field(out, "leader", partition.leader());
             Json.field(out, "epoch", partition.leaderEpoch());
             // 다른 브로커에만 있는 메시지는 아직 표시 없음
-            Json.field(out, "startOffset", partition.log() == null ? 0 : partition.log().startOffset());
-            Json.field(out, "endOffset", partition.log() == null ? 0 : partition.log().endOffset());
+            Optional<PartitionLog> stored = partition.stored().map(Replica::log);
+            Json.field(out, "startOffset", stored.map(PartitionLog::startOffset).orElse(0L));
+            Json.field(out, "endOffset", stored.map(PartitionLog::endOffset).orElse(0L));
             Json.name(out, "replicas");
             out.append(partition.replicas());
             Json.name(out, "isr");
@@ -143,9 +149,9 @@ final class DashboardJson {
             for (Struct topic : ConsumerProtocol.assigned(member.assignment())) {
                 Json.separate(out);
                 out.append('{');
-                Json.field(out, "topic", topic.string("Topic"));
+                Json.field(out, "topic", topic.string(TOPIC));
                 Json.name(out, "partitions");
-                out.append(topic.int32s("Partitions"));
+                out.append(topic.int32s(PARTITION_NUMBERS));
                 out.append('}');
             }
             out.append("]}");
@@ -217,11 +223,7 @@ final class DashboardJson {
     }
 
     private static String errorName(int code) {
-        if (code == 0) {
-            return null;
-        }
-        ErrorCode error = ErrorCode.of(code);
-        return error == null ? "error " + code : error.name();
+        return code == 0 ? null : ErrorCode.of(code).name();
     }
 
     /** 요청 하나의 바이트와 필드 - 화면이 고를 때만 만듦 */

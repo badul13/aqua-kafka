@@ -7,7 +7,6 @@ public final class ApiNames {
 
     private static final Map<Integer, String> NAMES = Map.ofEntries(
             Map.entry(17, "SaslHandshake"), Map.entry(20, "DeleteTopics"), Map.entry(21, "DeleteRecords"),
-            Map.entry(23, "OffsetForLeaderEpoch"),
             Map.entry(24, "AddPartitionsToTxn"), Map.entry(25, "AddOffsetsToTxn"), Map.entry(26, "EndTxn"),
             Map.entry(28, "TxnOffsetCommit"), Map.entry(29, "DescribeAcls"), Map.entry(32, "DescribeConfigs"),
             Map.entry(35, "DescribeLogDirs"), Map.entry(37, "CreatePartitions"),
@@ -21,7 +20,6 @@ public final class ApiNames {
     }
 
     public static String of(int key) {
-        Api api = Api.of(key);
-        return api != null ? api.label() : NAMES.getOrDefault(key, "ApiKey " + key);
+        return Api.of(key).map(Api::label).orElseGet(() -> NAMES.getOrDefault(key, "ApiKey " + key));
     }
 }

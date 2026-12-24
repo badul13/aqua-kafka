@@ -70,13 +70,13 @@ public enum ErrorCode {
         return code;
     }
 
-    /** 모르는 번호면 null */
+    /** 모르는 번호는 UNKNOWN_SERVER_ERROR (Errors.forCode) */
     public static ErrorCode of(int code) {
         for (ErrorCode error : values()) {
             if (error.code == code) {
                 return error;
             }
         }
-        return null;
+        return UNKNOWN_SERVER_ERROR;
     }
 }

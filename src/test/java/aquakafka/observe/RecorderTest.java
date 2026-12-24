@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 
+import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class RecorderTest {
@@ -20,13 +22,13 @@ class RecorderTest {
     private int sent;
 
     private void fetched(int connection, ByteBuffer records) {
-        Struct request = new Struct().set("Topics", List.of(new Struct().set("Topic", "t").set("TopicId", Uuids.ZERO)
-                .set("Partitions", List.of(new Struct().set("Partition", 0).set("FetchOffset", 0L)))));
-        Struct response = new Struct().set("ErrorCode", (short) 0).set("Responses", List.of(new Struct()
-                .set("Topic", "t").set("TopicId", Uuids.ZERO).set("Partitions", List.of(new Struct()
-                        .set("PartitionIndex", 0).set("ErrorCode", (short) 0).set("Records", records)))));
+        Struct request = new Struct().set(TOPICS, List.of(new Struct().set(TOPIC, "t").set(TOPIC_ID, Uuids.ZERO)
+                .set(PARTITIONS, List.of(new Struct().set(PARTITION, 0).set(FETCH_OFFSET, 0L)))));
+        Struct response = new Struct().set(ERROR_CODE, (short) 0).set(RESPONSES, List.of(new Struct()
+                .set(TOPIC, "t").set(TOPIC_ID, Uuids.ZERO).set(PARTITIONS, List.of(new Struct()
+                        .set(PARTITION_INDEX, 0).set(ERROR_CODE, (short) 0).set(RECORDS, records)))));
         recorder.exchanged(connection, 0, 0, new RequestHeader(Api.FETCH, 12, 1, "c"), request, response,
-                new byte[0], new byte[0], id -> null);
+                new byte[0], new byte[0], id -> Optional.empty());
     }
 
     @Test
@@ -47,16 +49,16 @@ class RecorderTest {
 
     /** @param body 요청 바이트의 번호 뒤 */
     private void sent(Api api, String body, ErrorCode error) {
-        Struct request = new Struct().set("GroupId", "g").set("Topics", List.of(new Struct().set("Name", "t")
-                .set("TopicId", Uuids.ZERO).set("Partitions", List.of(new Struct().set("PartitionIndex", 0)
-                        .set("CommittedOffset", 1L)))));
+        Struct request = new Struct().set(GROUP_ID, "g").set(TOPICS, List.of(new Struct().set(NAME, "t")
+                .set(TOPIC_ID, Uuids.ZERO).set(PARTITIONS, List.of(new Struct().set(PARTITION_INDEX, 0)
+                        .set(COMMITTED_OFFSET, 1L)))));
         Struct response = api == Api.HEARTBEAT ? new Struct().error(error)
-                : new Struct().set("Topics", List.of(new Struct().set("Name", "t").set("Partitions",
-                        List.of(new Struct().set("PartitionIndex", 0).error(error)))));
+                : new Struct().set(TOPICS, List.of(new Struct().set(NAME, "t").set(PARTITIONS,
+                        List.of(new Struct().set(PARTITION_INDEX, 0).error(error)))));
         // 앞 12바이트 - 길이, 종류, 버전, 요청마다 다른 번호
         byte[] bytes = ("####AAVV" + String.format("%04d", ++sent) + body).getBytes(StandardCharsets.US_ASCII);
         recorder.exchanged(1, 0, 0, new RequestHeader(api, 4, sent, "c"), request, response, bytes, new byte[0],
-                id -> null);
+                id -> Optional.empty());
     }
 
     @Test

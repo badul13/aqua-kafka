@@ -1,5 +1,7 @@
 package aquakafka.network;
 
+import static aquakafka.protocol.FieldNames.*;
+
 import aquakafka.observe.ConnectionInfo;
 import aquakafka.observe.Recorder;
 import aquakafka.protocol.Api;
@@ -15,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -37,15 +40,15 @@ final class Processor implements Runnable {
     /** 다른 브로커가 사본을 채울 때도 쓰는 요청 */
     private static final Set<Api> READS = Set.of(Api.FETCH, Api.LIST_OFFSETS);
 
-    /** @param bytes null 이면 응답 없이 접속 종료 */
-    private record Response(Connection connection, byte[] bytes) {
+    /** @param next 처리가 끝난 접속에 할 일 - 이 스레드에서 */
+    private record Handled(Connection connection, Runnable next) {
     }
 
     private final BlockingQueue<Request> requests;
     private final Recorder recorder;
     private final Selector selector;
     private final BlockingQueue<Connection> newConnections = new ArrayBlockingQueue<>(NEW_CONNECTIONS);
-    private final Queue<Response> responses = new ConcurrentLinkedQueue<>();
+    private final Queue<Handled> handled = new ConcurrentLinkedQueue<>();
     /** 바꾸는 쪽은 이 스레드뿐, 화면 스레드는 읽기만 */
     private final Map<Integer, Connection> connections = new ConcurrentSkipListMap<>();
     private volatile boolean running = true;
@@ -68,9 +71,21 @@ final class Processor implements Runnable {
         selector.wakeup();
     }
 
-    /** @param response 빈 배열이면 응답 없이 다음 요청으로, null 이면 응답 없이 접속 종료 */
+    /** @param response 빈 배열이면 응답 없이 다음 요청으로 */
     void respond(Connection connection, byte[] response) {
-        responses.add(new Response(connection, response));
+        finish(connection, () -> {
+            connection.respond(response);
+            connection.channel.keyFor(selector).interestOps(SelectionKey.OP_WRITE);
+        });
+    }
+
+    /** 응답 없이 접속 종료 */
+    void drop(Connection connection) {
+        finish(connection, () -> close(connection, "request failed"));
+    }
+
+    private void finish(Connection connection, Runnable next) {
+        handled.add(new Handled(connection, next));
         selector.wakeup();
     }
 
@@ -87,7 +102,7 @@ final class Processor implements Runnable {
     public void run() {
         while (running) {
             registerNewConnections();
-            startResponses();
+            finishHandled();
             try {
                 selector.select(this::ready, POLL_MILLIS);
             } catch (IOException e) {
@@ -111,17 +126,11 @@ final class Processor implements Runnable {
         }
     }
 
-    private void startResponses() {
-        for (Response response = responses.poll(); response != null; response = responses.poll()) {
-            Connection connection = response.connection();
-            if (!connections.containsKey(connection.id)) {
-                continue; // 처리하는 동안 닫힌 접속
-            }
-            if (response.bytes() == null) {
-                close(connection, "request failed");
-            } else {
-                connection.respond(response.bytes());
-                connection.channel.keyFor(selector).interestOps(SelectionKey.OP_WRITE);
+    private void finishHandled() {
+        for (Handled one = handled.poll(); one != null; one = handled.poll()) {
+            // 처리하는 동안 닫힌 접속은 제외
+            if (connections.containsKey(one.connection.id)) {
+                one.next.run();
             }
         }
     }
@@ -135,10 +144,10 @@ final class Processor implements Runnable {
                     key.interestOps(SelectionKey.OP_READ);
                 }
             } else {
-                byte[] frame = connection.read();
-                if (frame != null) {
+                Optional<byte[]> frame = connection.read();
+                if (frame.isPresent()) {
                     key.interestOps(0);
-                    requests.put(parse(connection, frame));
+                    requests.put(parse(connection, frame.get()));
                 }
             }
         } catch (InvalidRequestException e) {
@@ -165,16 +174,16 @@ final class Processor implements Runnable {
         try {
             RequestHeader header = RequestHeader.read(in, Spans.NONE);
             connection.client = header.clientId();
-            Struct body = header.unsupportedVersion() ? null
+            Struct body = header.unsupportedVersion() ? new Struct()
                     : Codec.read(header.api().request(), header.version(), in, Spans.NONE);
             connection.fromBroker |= header.api().internal()
                     || READS.contains(header.api()) && FetchSource.of(body).follower();
             announce(connection);
-            if (header.api() == Api.API_VERSIONS && body != null && header.version() >= 3) {
-                connection.software = body.string("ClientSoftwareName") + " " + body.string("ClientSoftwareVersion");
+            if (header.api() == Api.API_VERSIONS && !header.unsupportedVersion() && header.version() >= 3) {
+                connection.software = body.string(CLIENT_SOFTWARE_NAME) + " " + body.string(CLIENT_SOFTWARE_VERSION);
             }
             switch (header.api()) {
-                case JOIN_GROUP, SYNC_GROUP, HEARTBEAT -> connection.member = body.string("MemberId");
+                case JOIN_GROUP, SYNC_GROUP, HEARTBEAT -> connection.member = body.string(MEMBER_ID);
                 default -> {
                 }
             }
