@@ -11,6 +11,7 @@ import aquakafka.protocol.InvalidRequestException;
 import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Spans;
 import aquakafka.protocol.Struct;
+import aquakafka.raft.LeaderChange;
 import aquakafka.raft.NotLeaderException;
 import aquakafka.raft.Quorum;
 import aquakafka.storage.DataFolder;
@@ -76,6 +77,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
     /** 확정된 모습 - 전하는 스레드만 바꿈 */
     private volatile ClusterImage image = ClusterImage.EMPTY;
     private volatile long applied = -1;
+    private final ClusterHistory history = new ClusterHistory();
 
     /** 여기부터는 일하는 동안만 - 이 객체의 락 안에서 */
     private int term = INACTIVE;
@@ -136,6 +138,20 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         return quorum.leader();
     }
 
+    public ClusterInfo info() {
+        ClusterImage now = image;
+        List<ClusterInfo.BrokerInfo> brokers = config.voters().stream().map(voter ->
+                new ClusterInfo.BrokerInfo(voter.id(), voter.host(), voter.port(), state(now, voter.id()))).toList();
+        return new ClusterInfo(leader(), brokers, history.recent());
+    }
+
+    private static ClusterInfo.State state(ClusterImage image, int broker) {
+        if (!image.alive(broker)) {
+            return ClusterInfo.State.OFF;
+        }
+        return image.active(broker) ? ClusterInfo.State.ON : ClusterInfo.State.LEAVING;
+    }
+
     /** 다른 브로커가 보낸 요청 - 저장이 필요하면 확정된 뒤에 끝남 */
     public CompletableFuture<Struct> handle(Api api, Struct body) {
         try {
@@ -160,7 +176,10 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
 
     @Override
     public void committed(RecordBatch batch) throws IOException {
-        image = image.with(batch);
+        ClusterImage next = image.with(batch);
+        history.committed(batch.baseTimestamp(), image, next);
+        LeaderChange.leader(batch).ifPresent(leader -> history.elected(batch.baseTimestamp(), leader));
+        image = next;
         applied = batch.lastOffset();
     }
 

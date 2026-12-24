@@ -109,6 +109,11 @@ public final class ClusterImage {
         return member(id).filter(Member::alive).isPresent();
     }
 
+    /** 리더를 맡을 수 있음 */
+    boolean active(int id) {
+        return member(id).filter(Member::active).isPresent();
+    }
+
     /** 리더를 맡은 파티션이 있음 */
     boolean leads(int broker) {
         return topics.values().stream().flatMap(topic -> topic.partitions.stream())

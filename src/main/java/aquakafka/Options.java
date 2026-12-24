@@ -1,5 +1,7 @@
 package aquakafka;
 
+import static java.util.Map.entry;
+
 import aquakafka.broker.Node;
 import aquakafka.cluster.ClusterConfig;
 import aquakafka.cluster.ReplicationConfig;
@@ -11,16 +13,14 @@ import aquakafka.raft.Voter;
 import aquakafka.storage.LogConfig;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 /** 명령줄 옵션 - Kafka 에도 있는 설정은 같은 이름에서 '.' 만 '-' 로 */
 final class Options {
@@ -35,6 +35,8 @@ final class Options {
     private static final int MIN_SEGMENT_BYTES = 1024 * 1024;
 
     private static final int DEFAULT_PORT = 9092;
+    private static final int MAX_PORT = 65535;
+    private static final int MAX_PARTITIONS = 10_000;
     /** offsets.topic.replication.factor 의 Kafka 기본값 */
     private static final int MAX_OFFSETS_REPLICAS = 3;
 
@@ -79,6 +81,48 @@ final class Options {
     /** 기동하면서 만들 토픽 - 이름 → 파티션 수, -1 이면 기본 개수 */
     final Map<String, Integer> topics = new LinkedHashMap<>();
 
+    private static final Map<String, BiConsumer<Options, OptionValue>> SETTERS = Map.ofEntries(
+            entry("--port", (options, value) -> options.port = value.number(0, MAX_PORT)),
+            entry("--bind", (options, value) -> options.bind = value.text()),
+            entry("--advertised-host", (options, value) -> options.advertisedHost = value.text()),
+            entry("--node-id", (options, value) -> options.nodeId = value.atLeast(0)),
+            entry("--controller-quorum-voters", (options, value) -> options.voters = value.voters()),
+            entry("--cluster-id", (options, value) -> options.clusterId = value.text()),
+            entry("--broker-session-timeout-ms", (options, value) -> options.sessionTimeout = value.atLeast(1)),
+            entry("--broker-heartbeat-interval-ms", (options, value) -> options.heartbeatInterval = value.atLeast(1)),
+            entry("--leader-imbalance-check-interval-seconds", (options, value) ->
+                    options.balanceSeconds = value.atLeast(1)),
+            entry("--topic", Options::addTopic),
+            entry("--num-partitions", (options, value) -> options.numPartitions = value.number(1, MAX_PARTITIONS)),
+            entry("--auto-create-topics-enable", (options, value) -> options.autoCreateTopics = value.bool()),
+            entry("--default-replication-factor", (options, value) ->
+                    options.defaultReplicas = value.number(1, Short.MAX_VALUE)),
+            entry("--min-insync-replicas", (options, value) -> options.minIsr = value.atLeast(1)),
+            entry("--replica-lag-time-max-ms", (options, value) ->
+                    options.lagTimeMax = value.atLeast(ReplicationConfig.FETCH_WAIT)),
+            entry("--log-dir", (options, value) -> options.logDir = value.path()),
+            entry("--log-segment-bytes", (options, value) -> options.segmentBytes = value.atLeast(MIN_SEGMENT_BYTES)),
+            entry("--log-roll-ms", (options, value) -> options.rollMillis = value.longAtLeast(1)),
+            entry("--log-retention-bytes", (options, value) -> options.retentionBytes = value.longAtLeast(-1)),
+            entry("--log-retention-ms", (options, value) -> options.retentionMillis = value.retentionMillis()),
+            entry("--log-retention-check-interval-ms", (options, value) ->
+                    options.retentionCheckMillis = value.longAtLeast(1)),
+            entry("--offsets-topic-num-partitions", (options, value) ->
+                    options.offsetsPartitions = value.number(1, MAX_PARTITIONS)),
+            entry("--offsets-topic-replication-factor", (options, value) ->
+                    options.offsetsReplicas = value.number(1, Short.MAX_VALUE)),
+            entry("--offsets-retention-minutes", (options, value) ->
+                    options.offsetsRetentionMinutes = value.atLeast(1)),
+            entry("--offsets-retention-check-interval-ms", (options, value) ->
+                    options.offsetsCheckMillis = value.longAtLeast(1)),
+            entry("--group-initial-rebalance-delay-ms", (options, value) ->
+                    options.initialRebalanceDelay = value.atLeast(0)),
+            entry("--group-min-session-timeout-ms", (options, value) -> options.minSessionTimeout = value.atLeast(1)),
+            entry("--group-max-session-timeout-ms", (options, value) -> options.maxSessionTimeout = value.atLeast(1)),
+            entry("--group-max-size", (options, value) -> options.maxGroupSize = value.atLeast(1)),
+            entry("--dashboard-port", (options, value) -> options.dashboardPort = value.number(0, MAX_PORT)),
+            entry("--dashboard-bind", (options, value) -> options.dashboardBind = value.text()));
+
     /** @throws Invalid 모르는 옵션·잘못된 값 */
     static Options parse(String... args) {
         Options options = new Options();
@@ -88,71 +132,23 @@ final class Options {
             switch (name) {
                 case "--help", "-h" -> options.help = true;
                 case "--no-dashboard" -> options.dashboard = false;
-                case "--port" -> options.port = number(name, value(name, words), 0, 65535);
-                case "--bind" -> options.bind = value(name, words);
-                case "--advertised-host" -> options.advertisedHost = value(name, words);
-                case "--node-id" -> options.nodeId = number(name, value(name, words), 0, Integer.MAX_VALUE);
-                case "--controller-quorum-voters" -> options.voters = voters(name, value(name, words));
-                case "--cluster-id" -> options.clusterId = value(name, words);
-                case "--broker-session-timeout-ms" ->
-                        options.sessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--broker-heartbeat-interval-ms" ->
-                        options.heartbeatInterval = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--leader-imbalance-check-interval-seconds" ->
-                        options.balanceSeconds = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--log-dir" -> options.logDir = path(name, value(name, words));
-                case "--num-partitions" -> options.numPartitions = number(name, value(name, words), 1, 10_000);
-                case "--default-replication-factor" ->
-                        options.defaultReplicas = number(name, value(name, words), 1, Short.MAX_VALUE);
-                case "--offsets-topic-replication-factor" ->
-                        options.offsetsReplicas = number(name, value(name, words), 1, Short.MAX_VALUE);
-                case "--min-insync-replicas" ->
-                        options.minIsr = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--replica-lag-time-max-ms" -> options.lagTimeMax =
-                        number(name, value(name, words), ReplicationConfig.FETCH_WAIT, Integer.MAX_VALUE);
-                case "--auto-create-topics-enable" -> options.autoCreateTopics = bool(name, value(name, words));
-                case "--log-segment-bytes" ->
-                        options.segmentBytes = number(name, value(name, words), MIN_SEGMENT_BYTES, Integer.MAX_VALUE);
-                case "--log-roll-ms" -> options.rollMillis = longNumber(name, value(name, words), 1);
-                case "--log-retention-bytes" -> options.retentionBytes = longNumber(name, value(name, words), -1);
-                case "--log-retention-ms" -> options.retentionMillis = retentionMillis(name, value(name, words));
-                case "--log-retention-check-interval-ms" ->
-                        options.retentionCheckMillis = longNumber(name, value(name, words), 1);
-                case "--offsets-topic-num-partitions" ->
-                        options.offsetsPartitions = number(name, value(name, words), 1, 10_000);
-                case "--offsets-retention-minutes" ->
-                        options.offsetsRetentionMinutes = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--offsets-retention-check-interval-ms" ->
-                        options.offsetsCheckMillis = longNumber(name, value(name, words), 1);
-                case "--group-initial-rebalance-delay-ms" ->
-                        options.initialRebalanceDelay = number(name, value(name, words), 0, Integer.MAX_VALUE);
-                case "--group-min-session-timeout-ms" ->
-                        options.minSessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--group-max-session-timeout-ms" ->
-                        options.maxSessionTimeout = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--group-max-size" ->
-                        options.maxGroupSize = number(name, value(name, words), 1, Integer.MAX_VALUE);
-                case "--topic" -> options.topic(value(name, words));
-                case "--dashboard-port" -> options.dashboardPort = number(name, value(name, words), 0, 65535);
-                case "--dashboard-bind" -> options.dashboardBind = value(name, words);
-                default -> throw new Invalid("모르는 옵션: " + name);
+                default -> options.set(name, words);
             }
         }
         options.fillFromVoters();
-        if (options.advertisedHost == null) {
-            if (options.bind.equals("0.0.0.0") || options.bind.equals("::")) {
-                // "모든 주소"는 클라이언트가 접속할 수 있는 주소가 아님
-                throw new Invalid("--bind " + options.bind + " 사용 시 --advertised-host 필요 (클라이언트가 접속할 주소)");
-            }
-            options.advertisedHost = options.bind;
-        }
-        if (options.maxSessionTimeout < options.minSessionTimeout) {
-            throw new Invalid("--group-max-session-timeout-ms 값은 --group-min-session-timeout-ms 이상");
-        }
-        if (options.sessionTimeout <= options.heartbeatInterval) {
-            throw new Invalid("--broker-session-timeout-ms 값은 --broker-heartbeat-interval-ms 보다 커야 함");
-        }
+        options.fillAdvertisedHost();
+        options.checkTimeouts();
         return options;
+    }
+
+    private void set(String name, Iterator<String> words) {
+        if (!SETTERS.containsKey(name)) {
+            throw new Invalid("모르는 옵션: " + name);
+        }
+        if (!words.hasNext()) {
+            throw new Invalid(name + " 값 없음");
+        }
+        SETTERS.get(name).accept(this, new OptionValue(name, words.next()));
     }
 
     private void fillFromVoters() {
@@ -170,10 +166,33 @@ final class Options {
         port = port < 0 ? DEFAULT_PORT : port;
     }
 
-    private void topic(String text) {
+    private void fillAdvertisedHost() {
+        if (advertisedHost != null) {
+            return;
+        }
+        if (bind.equals("0.0.0.0") || bind.equals("::")) {
+            // "모든 주소"는 클라이언트가 접속할 수 있는 주소가 아님
+            throw new Invalid("--bind " + bind + " 사용 시 --advertised-host 필요 (클라이언트가 접속할 주소)");
+        }
+        advertisedHost = bind;
+    }
+
+    private void checkTimeouts() {
+        if (maxSessionTimeout < minSessionTimeout) {
+            throw new Invalid("--group-max-session-timeout-ms 값은 --group-min-session-timeout-ms 이상");
+        }
+        if (sessionTimeout <= heartbeatInterval) {
+            throw new Invalid("--broker-session-timeout-ms 값은 --broker-heartbeat-interval-ms 보다 커야 함");
+        }
+    }
+
+    /** 이름:파티션 수 또는 이름만 */
+    private void addTopic(OptionValue value) {
+        String text = value.text();
         int colon = text.lastIndexOf(':');
         String name = colon < 0 ? text : text.substring(0, colon);
-        int partitions = colon < 0 ? -1 : number("--topic", text.substring(colon + 1), 1, 10_000);
+        int partitions = colon < 0 ? -1
+                : new OptionValue(value.option(), text.substring(colon + 1)).number(1, MAX_PARTITIONS);
         if (TopicNames.problem(name).isPresent() || name.equals(TopicNames.CLUSTER_METADATA)) {
             throw new Invalid("--topic 에 쓸 수 없는 이름: " + name);
         }
@@ -197,71 +216,5 @@ final class Options {
     GroupConfig groupConfig() {
         return new GroupConfig(offsetsPartitions, initialRebalanceDelay, minSessionTimeout, maxSessionTimeout,
                 maxGroupSize, TimeUnit.MINUTES.toMillis(offsetsRetentionMinutes), offsetsCheckMillis);
-    }
-
-    /** 번호순 - 브로커마다 다른 순서로 적어도 같은 클러스터 */
-    private static List<Voter> voters(String name, String text) {
-        try {
-            List<Voter> voters = Arrays.stream(text.split(",")).map(Voter::parse)
-                    .sorted(Comparator.comparingInt(Voter::id)).toList();
-            if (voters.stream().map(Voter::id).distinct().count() == voters.size()) {
-                return voters;
-            }
-        } catch (IllegalArgumentException e) {
-            // 아래에서 같은 문구로
-        }
-        throw new Invalid(name + " 모양은 번호@주소:포트,번호@주소:포트: " + text);
-    }
-
-    private static String value(String name, Iterator<String> words) {
-        if (!words.hasNext()) {
-            throw new Invalid(name + " 값 없음");
-        }
-        return words.next();
-    }
-
-    private static int number(String name, String text, int min, int max) {
-        return (int) number(name, text, min, (long) max);
-    }
-
-    private static long longNumber(String name, String text, long min) {
-        return number(name, text, min, Long.MAX_VALUE);
-    }
-
-    private static long number(String name, String text, long min, long max) {
-        try {
-            long number = Long.parseLong(text);
-            if (number >= min && number <= max) {
-                return number;
-            }
-        } catch (NumberFormatException e) {
-            // 아래에서 같은 문구로
-        }
-        throw new Invalid(name + " 범위 " + min + "~" + max + ": " + text);
-    }
-
-    /** -1 은 무제한, 0 은 Kafka 도 거절 */
-    private static long retentionMillis(String name, String text) {
-        long millis = longNumber(name, text, -1);
-        if (millis == 0) {
-            throw new Invalid(name + " 값은 -1 또는 1 이상: " + text);
-        }
-        return millis;
-    }
-
-    private static Path path(String name, String text) {
-        try {
-            return Path.of(text);
-        } catch (InvalidPathException e) {
-            throw new Invalid(name + " 경로 오류: " + text);
-        }
-    }
-
-    private static boolean bool(String name, String text) {
-        return switch (text) {
-            case "true" -> true;
-            case "false" -> false;
-            default -> throw new Invalid(name + " 값은 true 또는 false: " + text);
-        };
     }
 }

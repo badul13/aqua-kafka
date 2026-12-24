@@ -4,6 +4,7 @@ import static aquakafka.protocol.FieldNames.*;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 import aquakafka.cluster.ClusterImage;
+import aquakafka.cluster.ClusterInfo;
 import aquakafka.cluster.Controller;
 import aquakafka.cluster.ControllerClient;
 import aquakafka.cluster.TopicNames;
@@ -105,6 +106,11 @@ public final class Broker implements AutoCloseable {
 
     public Topics topics() {
         return topics;
+    }
+
+    /** 이 브로커가 아는 클러스터의 지금 모습 */
+    public ClusterInfo cluster() {
+        return controller.info();
     }
 
     /** 컨슈머 그룹의 지금 모습 - 이름순 */

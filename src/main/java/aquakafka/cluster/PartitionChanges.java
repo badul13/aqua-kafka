@@ -72,7 +72,7 @@ final class PartitionChanges {
     Update unfence(ClusterImage.Member member) {
         return update(partition -> partition.leader() == ClusterImage.NO_LEADER,
                 partition -> new Target(partition.isr(), elect(partition, partition.isr(),
-                        broker -> broker == member.id() || active(broker))))
+                        broker -> broker == member.id() || image.active(broker))))
                 .startingWith(registration(member, FENCED_CHANGE, MetadataRecords.OFF));
     }
 
@@ -81,7 +81,7 @@ final class PartitionChanges {
         return update(partition -> partition.isr().contains(broker), partition -> {
             List<Integer> left = partition.isr().stream().filter(id -> id != broker).toList();
             // 마지막으로 남은 하나는 꺼져도 isr 에 - 확정된 메시지를 모두 가진 브로커가 누구인지 잊지 않게
-            return new Target(left.isEmpty() ? partition.isr() : left, elect(partition, left, this::active));
+            return new Target(left.isEmpty() ? partition.isr() : left, elect(partition, left, image::active));
         });
     }
 
@@ -89,12 +89,8 @@ final class PartitionChanges {
     Update balance() {
         return update(partition -> {
             int first = partition.replicas().getFirst();
-            return partition.leader() != first && partition.isr().contains(first) && active(first);
+            return partition.leader() != first && partition.isr().contains(first) && image.active(first);
         }, partition -> new Target(partition.isr(), partition.replicas().getFirst()));
-    }
-
-    private boolean active(int broker) {
-        return image.member(broker).filter(ClusterImage.Member::active).isPresent();
     }
 
     private static KeyValue registration(ClusterImage.Member member, FieldName<Byte> field, byte change) {

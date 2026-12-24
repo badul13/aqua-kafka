@@ -11,8 +11,8 @@ export interface Reader {
   offset: number | null
   /** 그룹이 저장한 위치 - 저장한 적 없으면 null */
   saved: number | null
-  /** 안 읽은 메시지 수 */
-  left: number
+  /** 안 읽은 메시지 수 - 리더의 끝을 모르면 null */
+  left: number | null
 }
 
 /** 토픽 이름 → 파티션 번호 → 읽는 쪽들, 그룹이 먼저 */
@@ -79,7 +79,7 @@ export function toReaders(topics: Topic[], groups: Group[], connections: Connect
     if (!log || !partitions) return
     const from = Math.max(reader.offset ?? reader.saved ?? 0, log.startOffset)
     const all = partitions.get(partition) ?? []
-    all.push({ ...reader, left: Math.max(0, log.endOffset - from) })
+    all.push({ ...reader, left: log.synced ? Math.max(0, log.endOffset - from) : null })
     partitions.set(partition, all)
   }
 

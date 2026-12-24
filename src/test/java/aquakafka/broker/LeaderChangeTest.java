@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import aquakafka.cluster.ClusterHistory;
+import aquakafka.cluster.ClusterHistory.Kind;
+import aquakafka.cluster.ClusterInfo;
 import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
@@ -25,6 +28,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -97,6 +101,32 @@ class LeaderChangeTest extends ReplicatedTopic {
         assertNotEquals(first, partition(first).leader());
         assertSameFiles();
         write(1);
+    }
+
+    @Test
+    void 리더가_옮겨_간_과정은_어느_브로커에서_봐도_같음() throws Exception {
+        start(3);
+        int first = leader;
+        cluster.crash(first);
+        awaitNewLeader(first);
+        cluster.start(first);
+        awaitFullIsr(3);
+        List<ClusterHistory.Change> known = history(leader);
+        // 꺼져 있던 브로커도 나머지의 기록에서 그때의 시각까지
+        until(() -> cluster.ids().stream().allMatch(id -> history(id).equals(known)));
+        assertEquals(List.of(Kind.LOST, Kind.LEADER, Kind.JOINED, Kind.CAUGHT_UP),
+                known.stream().map(one -> one.what().kind()).filter(kind -> kind != Kind.CONTROLLER).skip(3)
+                        .toList());
+        ClusterHistory.Change moved = known.stream().filter(one -> one.what().kind() == Kind.LEADER).findFirst()
+                .orElseThrow();
+        assertEquals(new ClusterHistory.What(Kind.LEADER, Optional.of(leader), Optional.of(first)), moved.what());
+        assertEquals("{t=[0]}", moved.partitions().toString());
+        assertTrue(cluster.node(first).broker().cluster().brokers().stream()
+                .allMatch(one -> one.state() == ClusterInfo.State.ON));
+    }
+
+    private List<ClusterHistory.Change> history(int node) {
+        return cluster.node(node).broker().cluster().changes();
     }
 
     @Test

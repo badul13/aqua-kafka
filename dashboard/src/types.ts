@@ -18,12 +18,44 @@ export interface Broker {
   apis: Api[]
 }
 
+/** 토픽 하나의 파티션 여러 개 */
+export interface TopicPartitions {
+  topic: string
+  partitions: number[]
+}
+
+export interface BrokerNode {
+  id: number
+  host: string
+  port: number
+  /** 켜짐 · 맡은 것을 넘기는 중 · 꺼짐 */
+  state: 'ON' | 'LEAVING' | 'OFF'
+}
+
+/** 브로커가 켜지고 꺼진 일과 그때 옮겨 간 리더 - 이름은 서버 cluster/ClusterHistory 와 같게 */
+export interface Change {
+  at: number
+  kind: 'CONTROLLER' | 'JOINED' | 'LEAVING' | 'LEFT' | 'LOST' | 'LEADER' | 'RETURNED' | 'BEHIND' | 'CAUGHT_UP'
+  /** 새 컨트롤러나 새 리더, 나머지는 바뀐 브로커 - 맡을 브로커가 없으면 null */
+  broker: number | null
+  /** 앞의 컨트롤러나 리더 - 없었거나 나머지 일이면 null */
+  from: number | null
+  /** 해당하는 파티션 */
+  moved: TopicPartitions[]
+}
+
 export interface Partition {
   index: number
+  /** 맡을 브로커가 없으면 -1 */
   leader: number
   epoch: number
   replicas: number[]
+  /** 리더를 따라잡은 사본 */
   isr: number[]
+  /** 화면을 보낸 브로커에 메시지가 있는지 - 없으면 아래 두 값은 0 */
+  stored: boolean
+  /** 그 메시지가 리더와 같은지 - 아니면 아래 두 값은 옛것 */
+  synced: boolean
   /** 남아 있는 가장 오래된 메시지의 번호 */
   startOffset: number
   /** 다음 메시지가 받을 번호 */
@@ -69,7 +101,7 @@ export interface Member {
   sessionTimeout: number
   /** 그때까지 소식이 없으면 빠지는 시각 - 응답을 기다리는 중이면 -1 */
   expiresAt: number
-  assigned: { topic: string; partitions: number[] }[]
+  assigned: TopicPartitions[]
 }
 
 /** 그룹이 저장한 읽은 위치 */
@@ -104,6 +136,12 @@ export interface Group {
 
 export interface State {
   requests: number
+  /** 지금 일하는 컨트롤러 - 모르면 -1 */
+  controller: number
+  /** 번호순 - 한 대로 켰으면 하나 */
+  brokers: BrokerNode[]
+  /** 오래된 것부터 */
+  changes: Change[]
   topics: Topic[]
   groups: Group[]
   connections: Connection[]

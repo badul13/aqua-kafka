@@ -97,10 +97,10 @@ function GroupView({
   const area = useGlide<HTMLElement>()
   const [open, setOpen] = useState(false)
   const moving = group.waitUntil >= 0
-  const cells = sharesOf(group).map((share) => ({
-    ...share,
-    left: readers.get(share.topic)?.get(share.partition)?.find((reader) => reader.key === groupKey(group))?.left ?? 0,
-  }))
+  const cells = sharesOf(group).map((share) => {
+    const own = readers.get(share.topic)?.get(share.partition)?.find((reader) => reader.key === groupKey(group))
+    return { ...share, left: own?.left ?? null }
+  })
   const members = open ? inOrder(group.members) : inOrder(group.members).slice(0, SHOWN_MEMBERS)
   const rows: { member: Member | null; cells: Cell[] }[] = members.map((member) => ({
     member,
@@ -180,7 +180,8 @@ function Name({ group, member }: { group: Group; member: Member }) {
 }
 
 interface Cell extends Share {
-  left: number
+  /** 안 읽은 메시지 수 - 이 브로커가 모르면 null */
+  left: number | null
 }
 
 /** 마지막으로 다시 나눈 이유 - 나누는 중이면 기다리는 시간까지 */
@@ -219,8 +220,9 @@ function Status({
 }
 
 function Left({ cells }: { cells: Cell[] }) {
-  const left = cells.reduce((sum, cell) => sum + cell.left, 0)
+  const left = cells.reduce((sum, cell) => sum + (cell.left ?? 0), 0)
   if (cells.length === 0) return <span className="left">맡은 파티션 없음</span>
+  if (left === 0 && cells.some((cell) => cell.left === null)) return <span className="left">남은 수 모름</span>
   return (
     <span className={'left' + (left > 0 ? ' behind' : '')}>{left > 0 ? left.toLocaleString() + '건 남음' : '모두 읽음'}</span>
   )

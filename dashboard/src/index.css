@@ -109,7 +109,7 @@ time {
 
 .topics-head {
   grid-column: 5;
-  padding-inline: 0 24px;
+  padding-inline: 0 34px;
 }
 
 .offline .status {
@@ -469,8 +469,15 @@ button.follow {
   position: sticky;
   top: 0;
   z-index: 1;
+  flex-wrap: wrap;
+  row-gap: 4px;
   padding: 6px 0 12px;
   background: var(--ground);
+}
+
+.topics .head .note {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 구역을 세로로 쌓는 폭에서만 */
@@ -520,11 +527,14 @@ button.follow {
   color: var(--soft);
 }
 
-.group ul {
+.group ul,
+.cluster ul,
+.changes {
   list-style: none;
 }
 
-.group li {
+.group li,
+.cluster ul li {
   display: grid;
   /* 이름 폭을 고정해 줄마다 칸이 같은 자리에서 시작 */
   grid-template-columns: 42% minmax(0, 1fr) auto;
@@ -550,7 +560,8 @@ button.follow {
   flex: none;
 }
 
-.unowned .member {
+.unowned .member,
+.off .member {
   color: var(--soft);
 }
 
@@ -587,7 +598,8 @@ button.follow {
     padding-left: 10px;
   }
 
-  .group li {
+  .group li,
+  .cluster ul li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
@@ -606,13 +618,39 @@ button.follow {
   opacity: 0.55;
 }
 
-.group .left {
+.group .left,
+.cluster .left {
   font-size: 12px;
 }
 
 .left.lost {
   font-weight: 600;
   color: var(--bad);
+}
+
+/* 클러스터 - 브로커마다 리더를 맡은 파티션, 아래는 리더가 옮겨 간 과정 */
+
+.cluster {
+  position: relative;
+  container-type: inline-size;
+  padding-bottom: 22px;
+}
+
+.changes {
+  padding-top: 6px;
+}
+
+.changes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 2px 0 2px 10px;
+  font-size: 12px;
+}
+
+.changes li > :not(.cells) {
+  flex: none;
 }
 
 /* 토픽 - 파티션 한 줄에 메시지 하나가 한 칸 */
@@ -664,6 +702,85 @@ button.follow {
   padding: 2px 0;
 }
 
+/* 여러 대면 브로커마다 한 칸씩 더 */
+.clustered li,
+.columns {
+  grid-template-columns: 22px minmax(0, 1fr) auto 64px;
+}
+
+.columns {
+  display: grid;
+  column-gap: 8px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--soft);
+}
+
+.columns .replicas {
+  grid-column: 3;
+}
+
+.columns .replicas span {
+  width: var(--step);
+  text-align: center;
+}
+
+.columns::after {
+  content: '';
+  grid-column: 4;
+}
+
+.columns .off,
+.count.lost {
+  font-weight: 600;
+  color: var(--bad);
+}
+
+.replicas {
+  --step: 16px;
+  position: relative;
+  display: flex;
+}
+
+.replicas i {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0 calc((var(--step) - 12px) / 2);
+}
+
+.replicas .synced {
+  border: 2px solid var(--line);
+}
+
+.replicas .behind {
+  border: 1px dashed var(--faint);
+}
+
+/* 리더 표시 - 다른 브로커로 옮겨 갈 때 미끄러짐 */
+.replicas .lead {
+  position: absolute;
+  left: calc(var(--at) * var(--step));
+  background: var(--line);
+  transition: left 0.5s ease-in-out;
+}
+
+.legend {
+  --line: var(--soft);
+  align-items: center;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.legend i {
+  margin-left: 8px;
+}
+
+.legend .lead {
+  position: static;
+}
+
 .index {
   font-size: 12px;
   text-align: right;
@@ -688,6 +805,16 @@ button.follow {
 /* 앞쪽이 줄 밖으로 밀려남 */
 .log.cut {
   border-left-style: dotted;
+}
+
+/* 다른 브로커에만 있는 파티션 */
+.log.elsewhere {
+  border-left-color: var(--hair);
+  padding-left: 6px;
+}
+
+.log.elsewhere::before {
+  content: none;
 }
 
 /* 메시지가 쌓일 빈 칸 */
@@ -802,6 +929,7 @@ button.follow {
 }
 
 .group .more,
+.cluster .more,
 .topics > .more {
   padding-inline: 10px;
 }

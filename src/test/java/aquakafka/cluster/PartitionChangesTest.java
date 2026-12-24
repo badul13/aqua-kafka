@@ -1,42 +1,22 @@
 package aquakafka.cluster;
 
-import static aquakafka.protocol.FieldNames.*;
+import static aquakafka.cluster.Images.partition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import aquakafka.cluster.ClusterImage.Partition;
-import aquakafka.cluster.MetadataRecords.Kind;
-import aquakafka.protocol.Struct;
-import aquakafka.storage.KeyValue;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.function.Function;
 
 /** 브로커가 켜지고 꺼질 때 누가 리더가 되는지 */
 class PartitionChangesTest {
 
-    private static final UUID TOPIC = new UUID(1, 1);
-
     private ClusterImage image = ClusterImage.EMPTY;
 
-    /** 켜진 브로커 1, 2, 3 */
     private void open(Partition... partitions) throws IOException {
-        List<KeyValue> records = new ArrayList<>();
-        for (int id = 1; id <= 3; id++) {
-            records.add(Kind.REGISTER_BROKER.record(new Struct().set(BROKER_ID, id)
-                    .set(INCARNATION_ID, new UUID(0, id)).set(BROKER_EPOCH, (long) id).set(FENCED, false)
-                    .set(IN_CONTROLLED_SHUTDOWN, false).set(END_POINTS, List.of(new Struct().set(NAME, "PLAINTEXT")
-                            .set(HOST, "h").set(PORT, id).set(SECURITY_PROTOCOL, (short) 0)))));
-        }
-        records.addAll(new ClusterImage.TopicInfo("t", TOPIC, 0, List.of(partitions)).records());
-        image = image.with(0, records);
-    }
-
-    private static Partition partition(int index, List<Integer> replicas, List<Integer> isr, int leader) {
-        return new Partition(index, replicas, isr, leader, 0, 0);
+        image = Images.of(partitions);
     }
 
     /** @return 새 리더를 찾은 파티션 수 */

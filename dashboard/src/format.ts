@@ -23,6 +23,10 @@ export function bytes(value: number): string {
   return (value / (1024 * 1024)).toFixed(1) + 'MB'
 }
 
-export function messageCount(topic: Topic): number {
-  return topic.partitions.reduce((sum, partition) => sum + partition.endOffset - partition.startOffset, 0)
+/** 다른 브로커에만 있거나 뒤처진 파티션이 있으면 전체는 모름 - 이 브로커가 가진 것만 */
+export function messageLabel(topics: Topic[]): string {
+  const partitions = topics.flatMap((topic) => topic.partitions)
+  const count = partitions.reduce((sum, partition) => sum + partition.endOffset - partition.startOffset, 0)
+  const all = partitions.every((partition) => partition.synced)
+  return all ? '메시지 ' + count.toLocaleString() : '이 브로커에 메시지 ' + count.toLocaleString()
 }
