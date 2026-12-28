@@ -70,7 +70,13 @@ export function sharesOf(group: Group): Share[] {
 
 export const groupKey = (group: Group) => 'group ' + group.id
 
-export function toReaders(topics: Topic[], groups: Group[], connections: Connection[]): Readers {
+/** @param nodeId 화면을 보낸 브로커 - 모르면 undefined */
+export function toReaders(
+  topics: Topic[],
+  groups: Group[],
+  connections: Connection[],
+  nodeId: number | undefined,
+): Readers {
   const readers: Readers = new Map(topics.map((topic) => [topic.name, new Map()]))
   const logs = new Map(topics.map((topic) => [topic.name, topic.partitions]))
   const add = (topic: string, partition: number, reader: Omit<Reader, 'left'>) => {
@@ -87,6 +93,8 @@ export function toReaders(topics: Topic[], groups: Group[], connections: Connect
   const reading = new Map<string, Reading[]>()
   for (const connection of connections) {
     for (const read of connection.reads) {
+      // 리더가 넘어간 파티션 - 읽던 자리가 잠시 남아 있음
+      if (logs.get(read.topic)?.[read.partition]?.leader !== nodeId) continue
       const key = read.topic + '/' + read.partition
       reading.set(key, [...(reading.get(key) ?? []), { connection, read }])
     }

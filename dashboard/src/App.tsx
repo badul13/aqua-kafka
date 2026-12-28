@@ -40,7 +40,11 @@ export default function App() {
   const controller = state?.controller ?? -1
   const topics = useMemo(() => inOrder(state?.topics ?? NO_TOPICS), [state?.topics])
   const colors = useMemo(() => lineColors(topics), [topics])
-  const readers = useMemo(() => toReaders(topics, groups, connections), [topics, groups, connections])
+  const nodeId = broker?.nodeId
+  const readers = useMemo(
+    () => toReaders(topics, groups, connections, nodeId),
+    [topics, groups, connections, nodeId],
+  )
 
   const { seen, waiting, hold } = useHeld(events, connections, broker?.startedAt)
   const talks = useMemo(() => toTalks(seen.events, seen.connections), [seen.events, seen.connections])
@@ -58,7 +62,7 @@ export default function App() {
           changes={state?.changes ?? NO_CHANGES}
           topics={topics}
           colors={colors}
-          nodeId={broker?.nodeId}
+          nodeId={nodeId}
         />
       ),
     },
