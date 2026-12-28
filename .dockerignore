@@ -1,0 +1,11 @@
+.git
+.gradle
+.idea
+.vscode
+build
+dashboard/node_modules
+dashboard/dist
+docs
+data
+tools
+PLAN.md
