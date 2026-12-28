@@ -170,6 +170,14 @@ final class ProducerStates {
         }
     }
 
+    /** 디스크까지 - 달라진 것이 없어 저장하지 않은 자리면 생략 */
+    static void force(Path directory, long offset) throws IOException {
+        Path snapshot = directory.resolve(Segment.fileName(offset, SNAPSHOT));
+        if (Files.exists(snapshot)) {
+            Disk.force(snapshot);
+        }
+    }
+
     static void delete(Path directory, long offset) throws IOException {
         Files.deleteIfExists(directory.resolve(Segment.fileName(offset, SNAPSHOT)));
     }

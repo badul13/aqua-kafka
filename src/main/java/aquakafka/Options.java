@@ -10,6 +10,7 @@ import aquakafka.group.GroupConfig;
 import aquakafka.protocol.Uuids;
 import aquakafka.raft.QuorumTiming;
 import aquakafka.raft.Voter;
+import aquakafka.storage.FlushConfig;
 import aquakafka.storage.LogConfig;
 
 import java.nio.charset.StandardCharsets;
@@ -67,6 +68,10 @@ final class Options {
     long retentionBytes = LogConfig.DEFAULT.retentionBytes();
     long retentionMillis = LogConfig.DEFAULT.retentionMillis();
     long retentionCheckMillis = LogConfig.DEFAULT.retentionCheckMillis();
+    long flushMessages = FlushConfig.DEFAULT.messages();
+    /** 안 정하면 확인 간격과 같게 */
+    long flushMillis = -1;
+    long flushCheckMillis = FlushConfig.DEFAULT.checkMillis();
     int offsetsPartitions = GroupConfig.DEFAULT.offsetsPartitions();
     long offsetsRetentionMinutes = TimeUnit.MILLISECONDS.toMinutes(GroupConfig.DEFAULT.offsetsRetention());
     long offsetsCheckMillis = GroupConfig.DEFAULT.offsetsCheck();
@@ -107,6 +112,10 @@ final class Options {
             entry("--log-retention-ms", (options, value) -> options.retentionMillis = value.retentionMillis()),
             entry("--log-retention-check-interval-ms", (options, value) ->
                     options.retentionCheckMillis = value.longAtLeast(1)),
+            entry("--log-flush-interval-messages", (options, value) -> options.flushMessages = value.longAtLeast(1)),
+            entry("--log-flush-interval-ms", (options, value) -> options.flushMillis = value.longAtLeast(0)),
+            entry("--log-flush-scheduler-interval-ms", (options, value) ->
+                    options.flushCheckMillis = value.longAtLeast(1)),
             entry("--offsets-topic-num-partitions", (options, value) ->
                     options.offsetsPartitions = value.number(1, MAX_PARTITIONS)),
             entry("--offsets-topic-replication-factor", (options, value) ->
@@ -209,8 +218,12 @@ final class Options {
                 new ReplicationConfig(defaultReplicas, offsetsReplicas, minIsr, lagTimeMax,
                         ReplicationConfig.FETCH_WAIT, ReplicationConfig.FETCH_BACKOFF));
         LogConfig log = new LogConfig(segmentBytes, rollMillis, retentionBytes, retentionMillis, retentionCheckMillis,
-                LogConfig.DEFAULT.indexIntervalBytes());
+                LogConfig.DEFAULT.indexIntervalBytes(), flushConfig());
         return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig());
+    }
+
+    FlushConfig flushConfig() {
+        return new FlushConfig(flushMessages, flushMillis < 0 ? flushCheckMillis : flushMillis, flushCheckMillis);
     }
 
     GroupConfig groupConfig() {

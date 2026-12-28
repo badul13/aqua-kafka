@@ -7,6 +7,7 @@ import aquakafka.protocol.RequestHeader;
 import aquakafka.protocol.Struct;
 import aquakafka.protocol.Uuids;
 import aquakafka.storage.Batches;
+import aquakafka.storage.FlushConfig;
 import aquakafka.storage.LogConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -154,7 +155,7 @@ class MessagesTest {
     void 읽던_파일이_차면_최소_크기를_더_기다리지_않음() throws IOException {
         ByteBuffer batch = Batches.of(1, "hello");
         node.close();
-        config = new LogConfig(batch.capacity() * 2, 1000, -1, -1, 300_000, 4096);
+        config = new LogConfig(batch.capacity() * 2, 1000, -1, -1, 300_000, 4096, FlushConfig.DEFAULT);
         open();
         produce(0, batch);
         CompletableFuture<Struct> waiting = fetch(FOREVER, 1 << 20, 0);

@@ -75,7 +75,7 @@ class PartitionLogTest {
     /** 파일 크기와 보관 기준을 작게 */
     private void limit(int segmentBytes, long retentionBytes, long retentionMillis) throws IOException {
         config = new LogConfig(segmentBytes, LogConfig.DEFAULT.rollMillis(), retentionBytes, retentionMillis,
-                LogConfig.DEFAULT.retentionCheckMillis(), 200);
+                LogConfig.DEFAULT.retentionCheckMillis(), 200, FlushConfig.DEFAULT);
         reopen();
     }
 
@@ -390,6 +390,46 @@ class PartitionLogTest {
         }
         open(2);
         assertEquals(2, log.endOffset());
+    }
+
+    private void flushing(FlushConfig flush) throws IOException {
+        config = new LogConfig(config.segmentBytes(), config.rollMillis(), config.retentionBytes(),
+                config.retentionMillis(), config.retentionCheckMillis(), config.indexIntervalBytes(), flush);
+        reopen();
+    }
+
+    @Test
+    void 정한_만큼_쌓일_때마다_디스크로() throws IOException {
+        flushing(new FlushConfig(3, FlushConfig.NEVER, FlushConfig.NEVER));
+        List<Long> flushed = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            append(Batches.of(1, "a", "b"));
+            flushed.add(log.recoveryPoint());
+        }
+        assertEquals(List.of(0L, 4L, 4L, 8L), flushed);
+    }
+
+    @Test
+    void 리더에게서_받은_메시지도_정한_만큼_쌓이면_디스크로() throws IOException {
+        fillThreePerFile(5);
+        flushing(new FlushConfig(2, FlushConfig.NEVER, FlushConfig.NEVER));
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+            copy.appendCopied(log.read(0, ALL, true).orElseThrow().records(), 0);
+            assertEquals(3, copy.recoveryPoint());
+            copy.appendCopied(log.read(3, 1, true).orElseThrow().records(), 0);
+            assertEquals(4, copy.endOffset());
+            assertEquals(3, copy.recoveryPoint());
+        }
+    }
+
+    @Test
+    void 정한_시간이_지나야_디스크로() throws IOException {
+        flushing(new FlushConfig(FlushConfig.NEVER, 60_000, 1000));
+        append(Batches.of(1, "a"));
+        log.flushIfStale(System.currentTimeMillis());
+        assertEquals(0, log.recoveryPoint());
+        log.flushIfStale(System.currentTimeMillis() + 60_000);
+        assertEquals(1, log.recoveryPoint());
     }
 
     @Test
@@ -763,7 +803,7 @@ class PartitionLogTest {
     @Test
     void 확정된_데까지만_지움() throws IOException {
         fillThreePerFile(9);
-        config = new LogConfig(config.segmentBytes(), config.rollMillis(), 0, -1, 1000, 200);
+        config = new LogConfig(config.segmentBytes(), config.rollMillis(), 0, -1, 1000, 200, FlushConfig.DEFAULT);
         reopen();
         log.highWatermark(2);
         assertEquals(0, log.deleteOld(0));

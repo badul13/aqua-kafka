@@ -43,6 +43,9 @@ public final class Main {
               --log-retention-bytes <크기>  파티션마다 남길 크기, -1 은 무제한 (기본 -1)
               --log-retention-ms <시간>  메시지를 남길 시간, -1 은 무제한 (기본 604800000)
               --log-retention-check-interval-ms <시간>  지울 파일을 찾는 간격 (기본 300000)
+              --log-flush-interval-messages <수>  파티션에 이만큼 쌓이면 응답 전에 디스크로 (기본 안 함)
+              --log-flush-interval-ms <시간>  마지막으로 디스크에 쓴 뒤 이만큼 지나면 다시 (기본 아래 간격과 같음)
+              --log-flush-scheduler-interval-ms <시간>  지났는지 확인하는 간격, 정해야 시간 기준이 동작 (기본 안 함)
               --dashboard-port <번호>    대시보드 포트 (기본 8080)
               --dashboard-bind <주소>    대시보드 리슨 주소 (기본 127.0.0.1)
               --no-dashboard             대시보드 없이 실행

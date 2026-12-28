@@ -4,6 +4,7 @@ import aquakafka.broker.Node;
 import aquakafka.cluster.ReplicationConfig;
 import aquakafka.group.GroupConfig;
 import aquakafka.raft.Voter;
+import aquakafka.storage.FlushConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,6 +56,16 @@ class OptionsTest {
                 .balanceInterval());
     }
 
+    @Test
+    void 디스크에_쓰는_기준() {
+        assertEquals(FlushConfig.DEFAULT, Options.parse().flushConfig());
+        assertEquals(new FlushConfig(10, 500, 100), Options.parse("--log-flush-interval-messages", "10",
+                "--log-flush-interval-ms", "500", "--log-flush-scheduler-interval-ms", "100").flushConfig());
+        // 시간 기준을 안 정하면 확인할 때마다
+        assertEquals(new FlushConfig(FlushConfig.NEVER, 100, 100),
+                Options.parse("--log-flush-scheduler-interval-ms", "100").flushConfig());
+    }
+
     private static ReplicationConfig replication(String... args) {
         return Options.parse(args).nodeConfig(9092).cluster().replication();
     }
@@ -82,6 +93,7 @@ class OptionsTest {
                 {"--topic", "a", "--topic", "a:2"}, {"--topic", "a b"}, {"--topic", "__cluster_metadata"},
                 {"--auto-create-topics-enable", "yes"}, {"--bind", "0.0.0.0"},
                 {"--log-segment-bytes", "1048575"}, {"--log-retention-ms", "0"}, {"--log-retention-bytes", "-2"},
+                {"--log-flush-interval-messages", "0"}, {"--log-flush-interval-ms", "-1"},
                 {"--offsets-topic-num-partitions", "0"}, {"--offsets-retention-minutes", "0"},
                 {"--group-initial-rebalance-delay-ms", "-1"}, {"--group-max-size", "0"},
                 // 기본 최소값 6초보다 짧은 최대값

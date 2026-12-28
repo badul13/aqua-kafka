@@ -57,15 +57,18 @@ public final class LogManager implements AutoCloseable {
         // 종료 뒤에 버려진 일은 닫을 때 처리
         background = BackgroundTimer.create("log-background");
         every(config.retentionCheckMillis(), () -> each("오래된 파일 삭제", this::deleteOld));
+        every(config.flush().checkMillis(), () -> each("디스크에 쓰기",
+                log -> log.flushIfStale(System.currentTimeMillis())));
         every(CHECKPOINT_MILLIS, this::checkpoint);
-        background.scheduleWithFixedDelay(this::checkpointHighWatermarks, HIGH_WATERMARK_MILLIS,
+        background.scheduleAtFixedRate(this::checkpointHighWatermarks, HIGH_WATERMARK_MILLIS,
                 HIGH_WATERMARK_MILLIS, TimeUnit.MILLISECONDS);
         every(EXPIRATION_CHECK_MILLIS, () -> each("프로듀서 정리",
                 log -> log.removeExpiredProducers(System.currentTimeMillis())));
     }
 
+    /** 앞의 일이 걸린 시간과 상관없이 같은 간격으로 (KafkaScheduler.schedule) */
     private void every(long millis, Runnable task) {
-        background.scheduleWithFixedDelay(task, INITIAL_DELAY_MILLIS, millis, TimeUnit.MILLISECONDS);
+        background.scheduleAtFixedRate(task, INITIAL_DELAY_MILLIS, millis, TimeUnit.MILLISECONDS);
     }
 
     /** 하나가 실패해도 나머지는 마저 - 예외가 새면 다음 차례가 없어짐 */

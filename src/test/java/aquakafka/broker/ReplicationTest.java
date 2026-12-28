@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.storage.Batches;
+import aquakafka.storage.FlushConfig;
 import aquakafka.storage.LogConfig;
 import org.junit.jupiter.api.Test;
 
@@ -21,7 +22,7 @@ class ReplicationTest extends ReplicatedTopic {
 
     @Test
     void 모든_사본이_같은_바이트() throws Exception {
-        cluster.log = new LogConfig(1000, Long.MAX_VALUE, -1, -1, 1000, 200);
+        cluster.log = new LogConfig(1000, Long.MAX_VALUE, -1, -1, 1000, 200, FlushConfig.DEFAULT);
         start(3);
         write(50);
         assertSameFiles();
@@ -108,7 +109,7 @@ class ReplicationTest extends ReplicatedTopic {
     @Test
     void 오래_꺼져_있던_사본은_남은_첫_메시지부터() throws Exception {
         cluster.replication = replication(1, 600);
-        cluster.log = new LogConfig(1000, Long.MAX_VALUE, 3000, -1, 1000, 200);
+        cluster.log = new LogConfig(1000, Long.MAX_VALUE, 3000, -1, 1000, 200, FlushConfig.DEFAULT);
         start(3);
         write(5);
         int down = followers().getFirst();

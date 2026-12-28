@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
@@ -82,6 +83,7 @@ public final class PartitionLog implements AutoCloseable {
     private volatile End end = new End(0, 0, 0);
     /** 이 앞까지는 디스크에 있음 - 갑자기 꺼져도 다시 검사하지 않음 */
     private volatile long recoveryPoint;
+    private volatile long flushedAt = System.currentTimeMillis();
     /** 이 앞까지만 소비자에게 보임 */
     private volatile long highWatermark = EVERYTHING;
     /** 끝을 잘라 낸 횟수 - 디스크에 쓰는 사이에 잘렸는지 확인용 */
@@ -158,13 +160,14 @@ public final class PartitionLog implements AutoCloseable {
     public void appendCopied(ByteBuffer records, int leaderEpoch) throws IOException {
         for (RecordBatch batch : RecordBatch.all(records.duplicate())) {
             if (batch.leaderEpoch() > leaderEpoch) {
-                return;
+                break;
             }
             if (!batch.intact()) {
                 throw new BatchRejected(ErrorCode.CORRUPT_MESSAGE, "Record is corrupt");
             }
             writeCopied(batch);
         }
+        flushIfPiled();
     }
 
     private synchronized void writeCopied(RecordBatch batch) throws IOException {
@@ -211,6 +214,7 @@ public final class PartitionLog implements AutoCloseable {
         batch.place(end.offset, leaderEpoch);
         epochs.assign(leaderEpoch, end.offset);
         store(batch, active);
+        flushIfPiled();
         return new Appended(batch.baseOffset(), end.offset, -1);
     }
 
@@ -302,6 +306,7 @@ public final class PartitionLog implements AutoCloseable {
         end = new End(end.offset, next.baseOffset(), 0);
         background.execute(() -> {
             try {
+                ProducerStates.force(directory, next.baseOffset());
                 flush(next.baseOffset());
             } catch (IOException e) {
                 warn("디스크에 쓰기 실패: %s", e);
@@ -315,26 +320,53 @@ public final class PartitionLog implements AutoCloseable {
         flush(end.offset);
     }
 
-    /** offset 앞까지 디스크로 - 쓰기를 막지 않게 락 없이 */
+    /** 쌓인 메시지가 기준을 넘었으면 응답하기 전에 디스크로 */
+    private synchronized void flushIfPiled() throws IOException {
+        if (end.offset - recoveryPoint >= config.flush().messages()) {
+            flush();
+        }
+    }
+
+    /** 마지막으로 내린 뒤 기준 시간이 지났으면 디스크로 */
+    void flushIfStale(long now) throws IOException {
+        if (now - flushedAt >= config.flush().millis()) {
+            flush();
+        }
+    }
+
+    /** offset 앞까지 디스크로 */
     private void flush(long offset) throws IOException {
+        flush(offset, offset);
+    }
+
+    /**
+     * 쓰기를 막지 않게 락 없이
+     *
+     * @param offset 이 앞까지는 디스크에 있다고 기록
+     * @param until  이 앞에서 시작한 파일까지 내림
+     */
+    private void flush(long offset, long until) throws IOException {
         int before;
+        long from;
         synchronized (this) {
             before = truncations;
-            if (offset <= recoveryPoint) {
-                return;
-            }
+            from = recoveryPoint;
         }
-        for (Segment segment : segments.between(recoveryPoint, offset)) {
+        if (until <= from) {
+            return;
+        }
+        Collection<Segment> written = segments.between(from, until);
+        for (Segment segment : written) {
             segment.force();
         }
-        Path snapshot = directory.resolve(Segment.fileName(offset, ProducerStates.SNAPSHOT));
-        if (Files.exists(snapshot)) {
-            Disk.force(snapshot);
+        if (written.stream().anyMatch(segment -> segment.baseOffset() >= from)) {
+            // 처음 내리는 파일은 이름까지 (LocalLog.flush)
+            Disk.forceDirectory(directory);
         }
-        Disk.forceDirectory(directory);
         synchronized (this) {
-            if (truncations == before) {
-                recoveryPoint = Math.max(recoveryPoint, offset);
+            if (truncations == before && offset > recoveryPoint) {
+                recoveryPoint = offset;
+                flushedAt = System.currentTimeMillis();
             }
         }
     }
@@ -523,7 +555,9 @@ public final class PartitionLog implements AutoCloseable {
             if (!segments.isEmpty()) {
                 segments.last().seal();
                 producers.save(directory, end.offset);
-                flush(end.offset);
+                ProducerStates.force(directory, end.offset);
+                // 비어 있는 마지막 파일도 포함
+                flush(end.offset, end.offset + 1);
             }
         } finally {
             closeFiles();
