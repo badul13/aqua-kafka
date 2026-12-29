@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 final class OldSegments {
 
     /** 지우기로 한 파일을 실제로 지울 때까지 - 읽던 요청이 끝날 시간 (file.delete.delay.ms) */
-    private static final long DELETE_DELAY_MILLIS = 60_000;
+    static final long DELETE_DELAY_MILLIS = 60_000;
 
     private final LogConfig config;
     private final Segments segments;

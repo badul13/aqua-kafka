@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
@@ -41,9 +42,17 @@ public final class GroupCoordinator implements AutoCloseable {
      */
     private record Shards(int partitions, Map<Integer, GroupShard> led) {
 
-        Optional<GroupShard> of(String groupId) {
+        private static final Shards NONE = new Shards(0, Map.of());
+
+        /** 음수 해시의 절댓값, 뒤집을 수 없는 최솟값은 0 (Utils.abs) */
+        Optional<Integer> partitionOf(String groupId) {
+            int hash = groupId.hashCode();
             return partitions == 0 ? Optional.empty()
-                    : Optional.ofNullable(led.get(partitionOf(groupId, partitions)));
+                    : Optional.of((hash == Integer.MIN_VALUE ? 0 : Math.abs(hash)) % partitions);
+        }
+
+        Optional<GroupShard> of(String groupId) {
+            return partitionOf(groupId).map(led::get);
         }
     }
 
@@ -51,7 +60,7 @@ public final class GroupCoordinator implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     /** 저장된 그룹을 불러오는 스레드 - 오래 걸려도 다른 토픽의 리더 교체를 막지 않게 따로 */
     private final ExecutorService loader;
-    private volatile Shards shards = new Shards(0, Map.of());
+    private volatile Shards shards = Shards.NONE;
 
     public GroupCoordinator(GroupConfig config) {
         this.config = config;
@@ -89,6 +98,21 @@ public final class GroupCoordinator implements AutoCloseable {
         shards = new Shards(shards.partitions == 0 ? partitions : shards.partitions, opened);
     }
 
+    /** __consumer_offsets 가 지워짐 - 저장된 그룹도 모두 없어짐 */
+    public void clear() {
+        shards.led.values().forEach(GroupShard::close);
+        shards = Shards.NONE;
+    }
+
+    /**
+     * 지워진 토픽에서 읽은 자리 지우기 - 같은 이름으로 다시 만든 토픽이 이어받지 않게 (onTopicsDeleted)
+     *
+     * @param deleted 토픽 이름 → 번호
+     */
+    public void forgetTopics(Map<String, UUID> deleted) {
+        shards.led.values().forEach(shard -> shard.forgetTopics(deleted));
+    }
+
     /** 하던 저장은 마저 하고 멈춤 - 쓰는 중에 끊으면 파일이 닫혀 버림 */
     @Override
     public void close() {
@@ -116,15 +140,9 @@ public final class GroupCoordinator implements AutoCloseable {
                 refusal -> completedFuture(failed.apply(refusal)));
     }
 
-    /** 그룹이 저장되는 __consumer_offsets 파티션 */
-    public int partitionOf(String groupId) {
-        return partitionOf(groupId, shards.partitions);
-    }
-
-    /** 음수 해시의 절댓값, 뒤집을 수 없는 최솟값은 0 (Utils.abs) */
-    private static int partitionOf(String groupId, int partitions) {
-        int hash = groupId.hashCode();
-        return (hash == Integer.MIN_VALUE ? 0 : Math.abs(hash)) % partitions;
+    /** 그룹이 저장되는 __consumer_offsets 파티션 - 토픽이 없으면 없음 */
+    public Optional<Integer> partitionOf(String groupId) {
+        return shards.partitionOf(groupId);
     }
 
     private static Struct failed(ErrorCode error) {

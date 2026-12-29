@@ -37,8 +37,8 @@ class DissectionTest {
 
     @Test
     void 처리하지_않는_종류는_머리까지만() {
-        Dissection.Result result = Dissection.request(hex("0000000c 0014 0006 00000005 0002 6162"));
-        assertEquals("Received request for api with key 20 (DeleteTopics) and unsupported version 6", result.problem());
+        Dissection.Result result = Dissection.request(hex("0000000c 0015 0002 00000005 0002 6162"));
+        assertEquals("Received request for api with key 21 (DeleteRecords) and unsupported version 2", result.problem());
         assertEquals(List.of("Size", "RequestApiKey", "RequestApiVersion", "CorrelationId", "ClientId"),
                 result.spans().stream().map(Spans.Span::name).toList());
     }

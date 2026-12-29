@@ -20,7 +20,7 @@ final class Offsets {
     private static final int MAX_METADATA = 4096;
     /** 없는 그룹을 없다고 답하는 첫 버전 */
     private static final int GROUP_NOT_FOUND_VERSION = 9;
-    /** 만료를 저장하는 묶음의 크기 - 배치 하나의 상한에 걸리지 않게 */
+    /** 브로커가 알아서 지우는 것을 저장하는 묶음의 크기 - 배치 하나의 상한에 걸리지 않게 */
     private static final int MAX_REMOVALS = 1000;
     private static final long NONE = -1;
 
@@ -230,15 +230,7 @@ final class Offsets {
                 left[0]++;
             }
         }));
-        boolean unused = left[0] == 0 && group.in(GroupState.EMPTY);
-        while (unused || !expired.isEmpty()) {
-            List<Place> part = expired.subList(0, Math.min(expired.size(), MAX_REMOVALS));
-            boolean last = part.size() == expired.size();
-            if (forget(group, part, unused && last) != ErrorCode.NONE || last) {
-                return;
-            }
-            part.clear();
-        }
+        forgetInParts(group, expired, left[0] == 0 && group.in(GroupState.EMPTY));
     }
 
     private boolean expired(Group group, String topic, CommittedOffset offset, long now) {
@@ -254,6 +246,31 @@ final class Offsets {
         }
         long since = !simple && empty && group.stateSince() != NONE ? group.stateSince() : offset.committedAt();
         return now - since >= shard.config.offsetsRetention();
+    }
+
+    /** 지워진 토픽에서 커밋한 자리 - 그룹은 비어도 그대로 (OffsetMetadataManager.onTopicsDeleted) */
+    void forgetTopics(Map<String, UUID> deleted) {
+        for (Group group : List.copyOf(shard.groups())) {
+            List<Place> removed = new ArrayList<>();
+            deleted.forEach((topic, id) -> group.offsets().getOrDefault(topic, Map.of())
+                    .forEach((partition, offset) -> {
+                        if (!recreated(offset.topicId(), id)) {
+                            removed.add(new Place(topic, partition));
+                        }
+                    }));
+            forgetInParts(group, removed, false);
+        }
+    }
+
+    /** 저장하지 못하면 거기까지 */
+    private void forgetInParts(Group group, List<Place> removed, boolean whole) {
+        ErrorCode saved;
+        int from = 0;
+        do {
+            int to = Math.min(from + MAX_REMOVALS, removed.size());
+            saved = forget(group, removed.subList(from, to), whole && to == removed.size());
+            from = to;
+        } while (saved == ErrorCode.NONE && from < removed.size());
     }
 
     /** @param whole 그룹까지 삭제 */

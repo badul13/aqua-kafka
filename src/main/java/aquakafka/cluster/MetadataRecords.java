@@ -67,6 +67,9 @@ final class MetadataRecords {
                 field(ADDING_REPLICAS, "0+").nullable("0+").fallback(null).tagged(4),
                 field(LEADER_RECOVERY_STATE, "0+").fallback((byte) -1).tagged(5))),
 
+        REMOVE_TOPIC(9, 0, Schema.of("RemoveTopicRecord", "0+",
+                field(TOPIC_ID, "0+"))),
+
         PRODUCER_IDS(15, 0, Schema.of("ProducerIdsRecord", "0+",
                 field(BROKER_ID, "0+"),
                 field(BROKER_EPOCH, "0+").fallback(-1L),

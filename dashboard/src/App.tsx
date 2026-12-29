@@ -1,5 +1,6 @@
-import { Fragment, useMemo } from 'react'
-import { inOrder, lineColors, OFFSETS_TOPIC } from './colors'
+import { Fragment, useMemo, useState } from 'react'
+import { inOrder, lineColors, OFFSETS_TOPIC, paint } from './colors'
+import type { Painted } from './colors'
 import { Clients } from './components/Clients'
 import { Cluster } from './components/Cluster'
 import { Groups } from './components/Groups'
@@ -39,7 +40,10 @@ export default function App() {
   const brokers = state?.brokers ?? NO_BROKERS
   const controller = state?.controller ?? -1
   const topics = useMemo(() => inOrder(state?.topics ?? NO_TOPICS), [state?.topics])
-  const colors = useMemo(() => lineColors(topics), [topics])
+  const [before, setPainted] = useState<Painted>(new Map())
+  const painted = paint(before, topics)
+  if (painted !== before) setPainted(painted)
+  const colors = useMemo(() => lineColors(topics, painted), [topics, painted])
   const nodeId = broker?.nodeId
   const readers = useMemo(
     () => toReaders(topics, groups, connections, nodeId),

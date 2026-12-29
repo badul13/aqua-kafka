@@ -47,7 +47,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
     private static final int INACTIVE = -1;
     private static final int SESSION_CHECKS = 10;
     /** 브로커가 받아 전달하는 요청 */
-    private static final Set<Api> FORWARDED = Set.of(Api.CREATE_TOPICS, Api.CREATE_PARTITIONS);
+    private static final Set<Api> FORWARDED = Set.of(Api.CREATE_TOPICS, Api.CREATE_PARTITIONS, Api.DELETE_TOPICS);
 
     /** 확정된 모습을 받을 곳 - 한 스레드에서 차례로 */
     public interface Publisher {
@@ -433,6 +433,7 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
             case CREATE_TOPICS -> new TopicCreation(planned, config.defaultPartitions(),
                     config.replication().defaultReplicas(), folder.ignoresCase()).plan(request);
             case CREATE_PARTITIONS -> new PartitionAddition(planned).plan(request);
+            case DELETE_TOPICS -> new TopicDeletion(planned).plan(request);
             default -> throw new IllegalArgumentException(api.toString());
         };
         return write(plan.records(), plan.response());

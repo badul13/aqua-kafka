@@ -89,6 +89,19 @@ class NarrationTest {
                 grow(false, 3, "a", "b"));
     }
 
+    private Narration delete(String... names) {
+        return tell(Api.DELETE_TOPICS, 6, new Struct().set(TOPICS, Stream.of(names)
+                .map(name -> new Struct().set(NAME, name).set(TOPIC_ID, Uuids.ZERO)).toList()));
+    }
+
+    @Test
+    void 토픽_삭제() {
+        create(false, "a", "b");
+        assertEquals(new Narration("토픽 삭제", "완료", List.of("a"), false, false), delete("a"));
+        assertEquals(new Narration("토픽 삭제", "없는 토픽", List.of("a"), false, true), delete("a"));
+        assertEquals(new Narration("토픽 2개 삭제", "1개 완료 · 1개 거절", List.of("a", "b"), false, true), delete("a", "b"));
+    }
+
     @Test
     void 토픽_조회() {
         create(false, "a", "b");
@@ -237,7 +250,7 @@ class NarrationTest {
 
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "20가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "21가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));

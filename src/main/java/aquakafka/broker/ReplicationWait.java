@@ -38,6 +38,7 @@ final class ReplicationWait {
             }
             case TOO_FEW_REPLICAS -> write.result.error(ErrorCode.NOT_ENOUGH_REPLICAS_AFTER_APPEND);
             case LEADER_CHANGED -> write.result.error(ErrorCode.NOT_LEADER_OR_FOLLOWER);
+            case TOPIC_DELETED -> write.result.error(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION);
         }
         return progress != Replica.Progress.WAITING;
     }

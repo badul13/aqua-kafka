@@ -7,6 +7,7 @@ import aquakafka.cluster.ClusterImage;
 import aquakafka.cluster.ClusterInfo;
 import aquakafka.cluster.Controller;
 import aquakafka.cluster.ControllerClient;
+import aquakafka.cluster.TopicDeletion;
 import aquakafka.cluster.TopicNames;
 import aquakafka.group.GroupConfig;
 import aquakafka.group.GroupCoordinator;
@@ -31,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** 요청 본문 → 응답 본문 - 규칙은 KafkaApis·ControllerApis (4.3.0), 처리 스레드 여럿이 동시에 호출 */
 public final class Broker implements AutoCloseable {
@@ -90,14 +92,24 @@ public final class Broker implements AutoCloseable {
 
     /** 컨트롤러가 정한 새 모습 */
     void update(ClusterImage image) {
-        topics.update(image, topic -> {
-            if (topic.name().equals(TopicNames.CONSUMER_OFFSETS)) {
-                Map<Integer, Replica> led = new HashMap<>();
-                topic.partitions().stream().filter(Topic.Partition::leading).forEach(partition ->
-                        partition.stored().ifPresent(replica -> led.put(partition.index(), replica)));
-                groups.open(topic.partitions().size(), led);
-            }
-        });
+        topics.update(image, this::changed, this::deleted);
+    }
+
+    private void changed(Topic topic) {
+        if (topic.name().equals(TopicNames.CONSUMER_OFFSETS)) {
+            Map<Integer, Replica> led = new HashMap<>();
+            topic.partitions().stream().filter(Topic.Partition::leading).forEach(partition ->
+                    partition.stored().ifPresent(replica -> led.put(partition.index(), replica)));
+            groups.open(topic.partitions().size(), led);
+        }
+    }
+
+    private void deleted(List<Topic> gone) {
+        Map<String, UUID> ids = gone.stream().collect(Collectors.toMap(Topic::name, Topic::id));
+        if (ids.containsKey(TopicNames.CONSUMER_OFFSETS)) {
+            groups.clear();
+        }
+        groups.forgetTopics(ids);
     }
 
     public Config config() {
@@ -152,6 +164,7 @@ public final class Broker implements AutoCloseable {
             case API_VERSIONS -> completedFuture(apiVersions(header, body));
             case CREATE_TOPICS -> createTopics(header, body, clientHost);
             case CREATE_PARTITIONS -> createPartitions(header, body, clientHost);
+            case DELETE_TOPICS -> deleteTopics(header, body, clientHost);
             case INIT_PRODUCER_ID -> initProducerId(body);
             case FIND_COORDINATOR -> completedFuture(groupHandler.findCoordinator(version, body));
             case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);
@@ -223,6 +236,12 @@ public final class Broker implements AutoCloseable {
     private CompletableFuture<Struct> createPartitions(RequestHeader header, Struct body, String clientHost) {
         return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT)
                 .exceptionally(e -> new Struct().set(RESULTS, timedOut(body.structs(TOPICS))));
+    }
+
+    private CompletableFuture<Struct> deleteTopics(RequestHeader header, Struct body, String clientHost) {
+        return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT).exceptionally(e -> new Struct()
+                .set(RESPONSES, TopicDeletion.requested(body).stream()
+                        .map(topic -> topic.only(NAME, TOPIC_ID).error(ErrorCode.REQUEST_TIMED_OUT)).toList()));
     }
 
     /** 컨트롤러가 제때 답하지 않은 요청의 결과 - 토픽마다 하나 */

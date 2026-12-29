@@ -83,6 +83,45 @@ for v in range(0, 4):
     produce('늘린 파티션', 9, n('a'), ids(n('a')), (0, batch()), (3, batch(n=2)), (4, batch()))
     fetch('늘린 파티션', 12, n('a'), ids(n('a')), (3, 0, 1 << 20, {}))
 
+# DeleteTopics - 버전마다 같은 시나리오, v6 부터 번호로도
+for v in range(1, 7):
+    n = lambda s: f'gone-{s}-{run}-v{v}'
+    remove = lambda label, *names: each(label, 'DeleteTopics', v, lambda p: dict(
+        Topics=[dict(Name=x) for x in names], TopicNames=names, TimeoutMs=10000))
+    tid = dict(zip('abcd', create_all([n(name) for name in 'abcd'], 2)))
+    produce('지울 토픽', 9, n('a'), tid['a'], (0, batch(n=3)), (1, batch()))
+    remove('정상', n('a'))
+    remove('이미 지운 토픽', n('a'))
+    remove('없는 토픽', n('none'))
+    remove('빈 이름', '')
+    remove('빈 목록')
+    remove('중복', n('b'), n('b'), n('c'))
+    remove('섞임', n('b'), n('none'))
+    if v >= 6:
+        by_id = lambda label, make: each(label, 'DeleteTopics', v, lambda p: dict(Topics=make(p), TimeoutMs=10000))
+        by_id('이름도 번호도 없음', lambda p: [{}])
+        by_id('이름과 번호 모두', lambda p: [dict(Name=n('d'), TopicId=tid['d'][p])])
+        by_id('모르는 번호', lambda p: [dict(TopicId=uuid.uuid4().bytes)])
+        by_id('지운 토픽의 번호', lambda p: [dict(TopicId=tid['a'][p])])
+        by_id('중복 번호', lambda p: [dict(TopicId=tid['d'][p])] * 2)
+        by_id('같은 토픽을 이름과 번호로', lambda p: [dict(TopicId=tid['d'][p]), dict(Name=n('d'))])
+        by_id('번호', lambda p: [dict(TopicId=tid['d'][p]), dict(Name=n('none'))])
+    time.sleep(0.5)
+    for name in 'abcd':
+        both('지운 뒤 ' + name, 'Metadata', 12, dict(Topics=[dict(Name=n(name))], AllowAutoTopicCreation=False))
+    for version in (9, 13):
+        produce('지운 토픽', version, n('a'), tid['a'], (0, batch()))
+    for version in (12, 13):
+        fetch('지운 토픽', version, n('a'), tid['a'], (0, 0, 1 << 20, {}))
+    offsets('지운 토픽', 9, n('a'), (0, -1, {}))
+    epochs('지운 토픽', 4, n('a'), (0, 0, {}))
+    # 같은 이름으로 다시 - 옛 메시지 없이 처음부터
+    again = create(n('a'), 2)
+    fetch('다시 만든 토픽', 12, n('a'), again, (0, 0, 1 << 20, {}))
+    produce('다시 만든 토픽', 9, n('a'), again, (0, batch(n=2)))
+    fetch('다시 만든 토픽에 쓴 것', 12, n('a'), again, (0, 0, 1 << 20, {}), (1, 0, 1 << 20, {}))
+    fetch('다시 만든 토픽에 옛 번호로', 13, n('a'), tid['a'], (0, 0, 1 << 20, {}))
+
 time.sleep(1)
 for port in (REAL, OURS):
     call(port, 'CreateTopics', 7, dict(Topics=[dict(Name=T('meta'), NumPartitions=3, ReplicationFactor=1)], timeoutMs=10000))

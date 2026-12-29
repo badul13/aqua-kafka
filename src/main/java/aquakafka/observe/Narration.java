@@ -61,6 +61,7 @@ public record Narration(String question, String answer, String group, List<Strin
             case METADATA -> metadata(header.version(), request, response);
             case CREATE_TOPICS -> createTopics(request, response);
             case CREATE_PARTITIONS -> createPartitions(request, response);
+            case DELETE_TOPICS -> deleteTopics(response);
             case FIND_COORDINATOR -> GroupNarration.findCoordinator(request, response);
             case JOIN_GROUP -> GroupNarration.join(request, response);
             case SYNC_GROUP -> GroupNarration.sync(request, response);
@@ -139,6 +140,12 @@ public record Narration(String question, String answer, String group, List<Strin
         }
         // 응답에는 개수가 없음 - 요청에 적은 늘린 뒤의 수
         return one(results, question, done(check) + " · 파티션 " + request.structs(TOPICS).getFirst().int32(COUNT) + "개");
+    }
+
+    private static Narration deleteTopics(Struct response) {
+        List<Struct> results = response.structs(RESPONSES);
+        return results.size() == 1 ? one(results, "토픽 삭제", done(false))
+                : many(results, "토픽 " + results.size() + "개 삭제", false);
     }
 
     private static String done(boolean check) {

@@ -177,9 +177,11 @@ def each(label, api, v, make):
 def ordered(response):
     """토픽과 파티션 순서 - Kafka 는 해시 순서라 비교 전에 정렬"""
     if isinstance(response, dict):
-        # 바꾼 토픽마다 한 줄인 결과
-        if 'Results' in response:
-            response['Results'].sort(key=lambda one: one['Name'])
+        for results in ('Results', 'Responses'):
+            # 바꾼 토픽마다 한 줄인 결과
+            if all('ErrorCode' in one for one in response.get(results) or []):
+                (response.get(results) or []).sort(
+                    key=lambda one: (one['Name'] or '', one['ErrorCode'], one.get('ErrorMessage') or ''))
         for topics in ('Topics', 'Responses'):
             for topic in response.get(topics) or []:
                 for partitions in ('Partitions', 'PartitionResponses'):

@@ -143,8 +143,7 @@ final class ProduceHandler {
         } catch (BatchRejected e) {
             return rejected(e, partition.log().startOffset());
         } catch (IOException e) {
-            partition.logFailure("쓰기", e);
-            return failed(ErrorCode.KAFKA_STORAGE_ERROR);
+            return failed(partition.failure("쓰기", e));
         }
     }
 

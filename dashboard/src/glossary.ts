@@ -150,6 +150,7 @@ const FIELD_GLOSS: Record<string, string> = {
   TypesFilter: '종류 조건',
   GroupsNames: '지울 그룹',
   Results: '그룹별 결과',
+  TopicNames: '토픽 이름 목록',
 }
 
 /** 요청 종류에 따라 뜻이 다른 이름 */

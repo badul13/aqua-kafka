@@ -23,7 +23,7 @@ public final class ConsumerProtocol {
     private static final int MAX_VERSION = 3;
 
     private static final Schema SUBSCRIBED = Schema.of("ConsumerProtocolSubscription", "none",
-            field(TOPIC_NAMES, "0+"),
+            field(SUBSCRIBED_TOPICS, "0+"),
             field(USER_DATA, "0+").nullable("0+").fallback(null),
             array(OWNED_PARTITIONS, "1+",
                     field(TOPIC, "1+"),
@@ -46,7 +46,7 @@ public final class ConsumerProtocol {
 
     /** 구독하는 토픽 이름 - 이 형식으로 읽힐 때만 */
     public static Optional<List<String>> topics(ByteBuffer subscription) {
-        return first(SUBSCRIBED, subscription).map(message -> message.strings(TOPIC_NAMES));
+        return first(SUBSCRIBED, subscription).map(message -> message.strings(SUBSCRIBED_TOPICS));
     }
 
     /** @return 토픽마다 Topic 과 Partitions - 읽을 수 없으면 빈 목록 */

@@ -22,6 +22,7 @@ import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -40,6 +41,7 @@ class PartitionLogTest {
     private static final int ALL = Integer.MAX_VALUE;
     /** 정상 종료 뒤의 기동 */
     private static final long CLEAN = Long.MAX_VALUE;
+    private static final UUID TOPIC_ID = new UUID(1, 1);
 
     @TempDir
     private Path data;
@@ -53,7 +55,7 @@ class PartitionLogTest {
     }
 
     private void open(long recoveryPoint) throws IOException {
-        log = PartitionLog.open(folder(), config, recoveryPoint, background);
+        log = PartitionLog.open(folder(), TOPIC_ID, config, recoveryPoint, background);
     }
 
     @AfterEach
@@ -413,7 +415,7 @@ class PartitionLogTest {
     void 리더에게서_받은_메시지도_정한_만큼_쌓이면_디스크로() throws IOException {
         fillThreePerFile(5);
         flushing(new FlushConfig(2, FlushConfig.NEVER, FlushConfig.NEVER));
-        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), TOPIC_ID, config, 0, background)) {
             copy.appendCopied(log.read(0, ALL, true).orElseThrow().records(), 0);
             assertEquals(3, copy.recoveryPoint());
             copy.appendCopied(log.read(3, 1, true).orElseThrow().records(), 0);
@@ -631,7 +633,7 @@ class PartitionLogTest {
     @Test
     void 리더에게서_받은_배치는_바이트까지_그대로() throws IOException {
         fillThreePerFile(7);
-        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), TOPIC_ID, config, 0, background)) {
             while (copy.endOffset() < log.endOffset()) {
                 copy.appendCopied(log.read(copy.endOffset(), 200, true).orElseThrow().records(), 0);
             }
@@ -650,7 +652,7 @@ class PartitionLogTest {
         ByteBuffer records = log.read(0, ALL, true).orElseThrow().records();
         ByteBuffer broken = ByteBuffer.allocate(records.remaining()).put(records.duplicate()).flip();
         broken.put(broken.limit() - 2, (byte) 'x');
-        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), TOPIC_ID, config, 0, background)) {
             assertThrows(BatchRejected.class, () -> copy.appendCopied(broken, 0));
             assertEquals(0, copy.endOffset());
         }
@@ -753,7 +755,7 @@ class PartitionLogTest {
         assertEquals(end(2, 4), log.divergence(4, 4).orElseThrow());
         assertFalse(log.divergence(6, 5).orElseThrow().known());
         // 옛 리더 - 0 을 셋 받고, 1 과 3 에서 리더였음
-        try (PartitionLog old = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+        try (PartitionLog old = PartitionLog.open(data.resolve("copy-0"), TOPIC_ID, config, 0, background)) {
             for (int epoch : List.of(0, 0, 0, 1, 3)) {
                 old.append(BatchValidator.single(Batches.of(1, "old " + epoch), 13), epoch);
             }
@@ -794,7 +796,7 @@ class PartitionLogTest {
     void 따라가는_리더보다_나중_리더의_배치는_받지_않음() throws IOException {
         appendIn(1, "a");
         appendIn(2, "b");
-        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), config, 0, background)) {
+        try (PartitionLog copy = PartitionLog.open(data.resolve("copy-0"), TOPIC_ID, config, 0, background)) {
             copy.appendCopied(log.read(0, ALL, true).orElseThrow().records(), 1);
             assertEquals(1, copy.endOffset());
         }

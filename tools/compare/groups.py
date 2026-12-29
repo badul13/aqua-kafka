@@ -534,6 +534,37 @@ def internal(s, _):
     commit(s, '커밋', 9, T('internal'), dict(Name=name, Partitions=[committed(0, 1)]))
 
 
+def removed(s, _):
+    """커밋한 토픽을 지우고 같은 이름으로 다시 만듦"""
+    t, busy, simple = T('removed'), T('removed-busy'), T('removed-simple')
+
+    def make():
+        made = call(s.port, 'CreateTopics', 7, dict(timeoutMs=5000, Topics=[
+            dict(Name=t, NumPartitions=3, ReplicationFactor=1)]))
+        s.note('토픽 생성', made['Topics'][0]['ErrorCode'])
+        time.sleep(1)
+
+    make()
+    m = Member(s, busy, 9, t)
+    m.joined(m.join('참가'))
+    m.synced('배정', (m, assignment(t, 0, 1, 2)))
+    other = dict(Name=T('g'), Partitions=[committed(0, 1)])
+    commit(s, '멤버의 커밋', 9, busy, dict(Name=t, Partitions=[committed(0, 1), committed(2, 3)]), other,
+           GenerationIdOrMemberEpoch=m.generation, MemberId=m.id)
+    commit(s, '단순 커밋', 9, simple, dict(Name=t, Partitions=[committed(1, 5)]))
+    s.call('토픽 삭제', 'DeleteTopics', 6, Topics=[dict(Name=t)], TimeoutMs=5000)
+    # 응답한 뒤에 지움
+    time.sleep(1)
+    for when in ('지운 뒤', '다시 만든 뒤'):
+        stored(s, when, busy, simple)
+        describe(s, when, simple)
+        m.heartbeat(when)
+        commit(s, when + ' 커밋', 9, simple, dict(Name=t, Partitions=[committed(0, 7)]))
+        stored(s, when + ' 커밋한 것', simple)
+        if when == '지운 뒤':
+            make()
+
+
 def stay(s, _):
     """껐다 켠 뒤 restart_groups.py 가 이어서 보는 그룹"""
     t = T('g')
@@ -544,8 +575,8 @@ def stay(s, _):
     def save(group, *partitions, v=9, **changes):
         commit(s, '커밋', v, T(f'stay-{group}'), dict(Name=t, Partitions=partitions), **changes)
 
-    def start(group):
-        m = member(group)
+    def start(group, **k):
+        m = member(group, **k)
         m.joined(m.join('참가'))
         m.synced('배정', (m, assignment(t, 0, 1)))
         return m
@@ -562,9 +593,9 @@ def stay(s, _):
     b.joined(second)
     a.synced('배정', (a, assignment(t, 0, 1)), (b, assignment(t, 2)))
     b.synced('배정')
-    # 저장되지 않은 세대 - 켜면 그 전 세대로
-    start('busy').ask('구독 변경', Protocols=wider)
-    member('new').join('배정 전')
+    # 저장되지 않은 세대 - 켜면 그 전 세대로, 끌 때까지 배정을 기다리게 제한 시간을 길게
+    start('busy', rebalance=600_000).ask('구독 변경', Protocols=wider)
+    member('new', rebalance=600_000).join('배정 전')
     empty = start('empty')
     empty.commit('커밋', 5)
     empty.leave('나감')
@@ -581,6 +612,8 @@ def stay(s, _):
     for m, one in zip(crowd, pending):
         m.joined(one)
     crowd[0].synced('배정', *[(m, assignment(t, i)) for i, m in enumerate(crowd)])
+    for m in crowd[1:]:
+        m.synced('배정')
 
 
 def listed(s, word):
@@ -654,7 +687,8 @@ def admin(s, _):
 
 SCENARIOS = [(refused_joins, range(0, 10)), (alone, range(0, 10)), (pair, range(0, 10)), (lost, range(0, 10)),
              (fixed, range(5, 10)), (crowd, range(0, 10)), (heavy, (9,)), (commits, range(2, 11)),
-             (fetches, range(1, 11)), (coordinators, range(0, 7)), (internal, (0,)), (admin, (0,)), (stay, (0,))]
+             (fetches, range(1, 11)), (coordinators, range(0, 7)), (internal, (0,)), (admin, (0,)), (removed, (0,)),
+             (stay, (0,))]
 
 
 def play(scenario, v, port, ids):

@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ScheduledExecutorService;
@@ -192,8 +193,10 @@ final class GroupShard {
         try {
             read();
         } catch (IOException | RuntimeException e) {
-            System.err.printf("[aqua-kafka] %s 읽기 실패 - 여기 저장된 그룹은 사용 불가: %s%n", log, e);
-            stage = Stage.CLOSED;
+            if (!closed()) {
+                System.err.printf("[aqua-kafka] %s 읽기 실패 - 여기 저장된 그룹은 사용 불가: %s%n", log, e);
+                stage = Stage.CLOSED;
+            }
             return;
         }
         synchronized (this) {
@@ -206,6 +209,13 @@ final class GroupShard {
             replica.watch(watcher);
             List.copyOf(groups.values()).forEach(membership::resume);
             offsets.scheduleExpiry();
+        }
+    }
+
+    /** 불러오는 중이면 생략 (GroupCoordinatorService.onTopicsDeleted) */
+    synchronized void forgetTopics(Map<String, UUID> deleted) {
+        if (stage == Stage.ACTIVE) {
+            offsets.forgetTopics(deleted);
         }
     }
 

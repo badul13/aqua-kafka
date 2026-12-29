@@ -227,8 +227,7 @@ final class FetchHandler implements AutoCloseable {
                     .set(ABORTED_TRANSACTIONS, limits.committedOnly ? List.of() : null)
                     .set(RECORDS, slice.records()), Optional.of(slice.position()));
         } catch (IOException e) {
-            partition.logFailure("읽기", e);
-            return Read.urgent(wanted, failed(ErrorCode.KAFKA_STORAGE_ERROR));
+            return Read.urgent(wanted, failed(partition.failure("읽기", e)));
         }
     }
 

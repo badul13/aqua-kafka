@@ -4,18 +4,21 @@
 
 그룹이 저장된 __consumer_offsets 는 기록을 풀어 그룹마다 순서대로 비교 - 멤버 번호와 시각은 브로커마다 다름
 
-비교 제외 - 토픽 번호(partition.metadata), 첫 메시지 전의 폴더(aqua-kafka 는 만들지 않음),
-            __consumer_offsets 의 기록을 배치로 묶은 자리
+비교 제외 - partition.metadata 의 토픽 번호 값, 첫 메시지 전의 폴더(aqua-kafka 는 만들지 않음),
+            __consumer_offsets 의 기록을 배치로 묶은 자리, 지운 토픽의 오프셋을 지운 순서(Kafka 는 해시 순서)
 """
 import pathlib
+import re
 import sys
-from itertools import zip_longest
+from itertools import groupby, zip_longest
 
 from codec import *
 
 REAL, OURS = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 run, groups_run = sys.argv[3:5]
-SKIP = {'partition.metadata'}
+TOPIC_ID = re.compile(rb'(?<=topic_id: )[\w-]{22}')
+#: 지운 토픽의 폴더에 붙는 무작위 이름
+RETIRED = re.compile(r'\.[0-9a-f]{32}(?=-(delete|stray)$)')
 #: 배치 머리 - 시작 오프셋부터 레코드 수까지
 HEAD = struct.Struct('>qiibIhiqqqhii')
 KINDS = {SCHEMA[kind + 'Key']['apiKey']: kind for kind in ('OffsetCommit', 'GroupMetadata')}
@@ -30,8 +33,9 @@ def files(root):
     found = {}
     for folder in root.iterdir():
         if folder.is_dir() and run in folder.name and not unused(folder):
-            found.update({f'{folder.name}/{f.name}': f.read_bytes() for f in folder.iterdir()
-                          if f.name not in SKIP and not f.name.endswith('.deleted')})
+            name = RETIRED.sub('.무작위', folder.name)
+            found.update({f'{name}/{f.name}': TOPIC_ID.sub(b'number', f.read_bytes()) for f in folder.iterdir()
+                          if not f.name.endswith('.deleted')})
     return found
 
 
@@ -88,6 +92,20 @@ def same_for_both(value, names):
     return value
 
 
+def of_deleted_topic(record):
+    """토픽을 지워서 같이 지운 오프셋 - 토픽 이름은 groups.py 의 removed"""
+    _, kind, key, value = record
+    return kind == 'OffsetCommit' and value == '지움' and key['topic'].startswith('removed-')
+
+
+def in_order(records):
+    """지운 토픽의 오프셋끼리만 파티션 순으로"""
+    ordered = []
+    for deleted, run_of in groupby(records, of_deleted_topic):
+        ordered += sorted(run_of, key=lambda one: one[2]['partition']) if deleted else run_of
+    return ordered
+
+
 def groups(root):
     """그룹마다 저장된 기록을 순서대로, 배치 머리 값은 나온 종류만"""
     found, heads, names = {}, set(), {}
@@ -107,7 +125,7 @@ def groups(root):
                     (log.parent.name, kind, key, same_for_both(value, names.setdefault(group, {}))))
             assert reader.p == len(reader.b), '배치 끝이 안 맞음'
             at += 12 + size
-    return {group: records for group, records in found.items() if groups_run in group}, heads
+    return {group: in_order(records) for group, records in found.items() if groups_run in group}, heads
 
 
 assert (OURS / '.kafka_cleanshutdown').exists(), 'aqua-kafka 가 정상 종료되지 않음'

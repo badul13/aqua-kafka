@@ -70,7 +70,8 @@ public final class Replica {
         /** 저장은 했지만 그 사이에 isr 이 모자라게 됨 */
         TOO_FEW_REPLICAS,
         /** 기다리는 사이에 다른 브로커가 리더가 됨 */
-        LEADER_CHANGED
+        LEADER_CHANGED,
+        TOPIC_DELETED
     }
 
     /**
@@ -94,6 +95,7 @@ public final class Replica {
     /** 여기부터는 이 객체의 락 안에서 */
     private ClusterImage.Partition assigned;
     private boolean leading;
+    private boolean deleted;
     private final Map<Integer, Follower> followers = new HashMap<>();
     /** 답을 기다리는 isr - 없으면 null, 한 번에 하나 */
     private IsrChange pending;
@@ -152,6 +154,20 @@ public final class Replica {
             take(next);
         }
         changed();
+    }
+
+    /** 토픽이 지워짐 - 더는 쓰지도 가져오지도 않고, 기다리던 쪽은 모두 깨움 (Partition.delete) */
+    void delete() {
+        synchronized (this) {
+            deleted = true;
+            take(new ClusterImage.Partition(assigned.index(), assigned.replicas(), assigned.isr(),
+                    ClusterImage.NO_LEADER, assigned.leaderEpoch() + 1, assigned.epoch() + 1));
+        }
+        changed();
+    }
+
+    public synchronized boolean deleted() {
+        return deleted;
     }
 
     private synchronized void take(ClusterImage.Partition next) {
@@ -216,7 +232,7 @@ public final class Replica {
     /** next 앞까지 모든 사본에 저장됐는지 (checkEnoughReplicasReachOffset) */
     public synchronized Progress progress(long next) {
         if (!leading) {
-            return Progress.LEADER_CHANGED;
+            return deleted ? Progress.TOPIC_DELETED : Progress.LEADER_CHANGED;
         }
         if (log.highWatermark() < next) {
             return Progress.WAITING;

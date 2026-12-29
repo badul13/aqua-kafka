@@ -47,9 +47,18 @@ public final class Topics {
      * 바뀐 토픽만 새로 - 새로 맡은 파티션은 저장된 메시지까지 불러옴
      *
      * @param changed 바뀐 토픽마다 - 요청에 보이기 전에
+     * @param deleted 지워진 토픽들 - 요청에 안 보이게 된 뒤, 메시지를 지우기 전에
      */
-    void update(ClusterImage next, Consumer<Topic> changed) {
+    void update(ClusterImage next, Consumer<Topic> changed, Consumer<List<Topic>> deleted) {
+        if (cluster == ClusterImage.EMPTY) {
+            setAsideStrays(next);
+        }
         replicas.update(next);
+        // 새 토픽보다 먼저 - 지우고 같은 이름으로 다시 만들었을 수 있음
+        List<Topic> gone = all().stream().filter(topic -> next.topic(topic.id()).isEmpty()).toList();
+        if (!gone.isEmpty()) {
+            delete(gone, deleted);
+        }
         for (ClusterImage.TopicInfo topic : next.topics()) {
             if (cluster.topic(topic.id()).filter(known -> known == topic).isEmpty()) {
                 Topic updated = open(topic);
@@ -60,6 +69,27 @@ public final class Topics {
         }
         cluster = next;
         replicas.follow();
+    }
+
+    private void setAsideStrays(ClusterImage first) {
+        try {
+            logs.setAsideStrays((id, index) -> first.topic(id).flatMap(topic -> topic.partition(index))
+                    .filter(partition -> partition.replicas().contains(nodeId)).isPresent());
+        } catch (IOException e) {
+            System.err.println("[aqua-kafka] 지워진 토픽의 폴더 확인 실패: " + e);
+        }
+    }
+
+    private void delete(List<Topic> gone, Consumer<List<Topic>> deleted) {
+        for (Topic topic : gone) {
+            byId.remove(topic.id());
+            byName.remove(topic.name());
+        }
+        deleted.accept(gone);
+        List<Replica> stored = gone.stream().flatMap(topic -> topic.partitions().stream())
+                .flatMap(partition -> partition.stored().stream()).toList();
+        replicas.delete(stored);
+        logs.delete(stored.stream().map(Replica::log).toList());
     }
 
     /** 이미 가진 사본은 그대로 이어서 */
@@ -84,7 +114,7 @@ public final class Topics {
     private Optional<Replica> open(ClusterImage.TopicInfo topic, ClusterImage.Partition assigned,
                                    LogConfig config) {
         try {
-            PartitionLog log = logs.open(topic.name(), assigned.index(), config);
+            PartitionLog log = logs.open(topic.name(), topic.id(), assigned.index(), config);
             logs.add(log);
             return Optional.of(replicas.add(topic, assigned, log));
         } catch (IOException | RuntimeException e) {

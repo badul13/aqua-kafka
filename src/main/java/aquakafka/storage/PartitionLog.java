@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 
 /**
@@ -72,6 +73,7 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     private final Path directory;
+    private final UUID topicId;
     private final LogConfig config;
     private final ScheduledExecutorService background;
     private final ProducerStates producers = new ProducerStates();
@@ -90,8 +92,9 @@ public final class PartitionLog implements AutoCloseable {
     private int truncations;
     private boolean closed;
 
-    private PartitionLog(Path directory, LogConfig config, ScheduledExecutorService background) {
+    private PartitionLog(Path directory, UUID topicId, LogConfig config, ScheduledExecutorService background) {
         this.directory = directory;
+        this.topicId = topicId;
         this.config = config;
         this.background = background;
         epochs = new LeaderEpochs(directory);
@@ -101,15 +104,17 @@ public final class PartitionLog implements AutoCloseable {
     /**
      * 남아 있는 파일이 있으면 이어서
      *
+     * @param topicId       폴더에 적어 둘 토픽 번호
      * @param recoveryPoint 이 뒤로는 디스크에 다 못 썼을 수 있는 메시지 - 전부 다시 검사해 깨진 끝을 잘라 냄
      *                      정상 종료였으면 Long.MAX_VALUE
      * @param background    디스크에 내려 쓰기와 파일 삭제를 맡을 스레드
      */
-    static PartitionLog open(Path directory, LogConfig config, long recoveryPoint,
+    static PartitionLog open(Path directory, UUID topicId, LogConfig config, long recoveryPoint,
                              ScheduledExecutorService background) throws IOException {
-        PartitionLog log = new PartitionLog(directory, config, background);
+        PartitionLog log = new PartitionLog(directory, topicId, config, background);
         try {
             if (Files.isDirectory(directory)) {
+                TopicIdFile.claim(directory, topicId);
                 log.load(recoveryPoint);
             }
             return log;
@@ -227,6 +232,7 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     private Segment startAt(long offset) throws IOException {
+        TopicIdFile.claim(directory, topicId);
         Segment first = Segment.create(directory, offset, config.indexIntervalBytes());
         segments.add(first);
         startOffset = offset;
@@ -309,7 +315,9 @@ public final class PartitionLog implements AutoCloseable {
                 ProducerStates.force(directory, next.baseOffset());
                 flush(next.baseOffset());
             } catch (IOException e) {
-                warn("디스크에 쓰기 실패: %s", e);
+                if (!closed()) {
+                    warn("디스크에 쓰기 실패: %s", e);
+                }
             }
         });
         return next;
@@ -404,6 +412,10 @@ public final class PartitionLog implements AutoCloseable {
 
     synchronized void removeExpiredProducers(long now) {
         producers.removeExpired(now);
+    }
+
+    Path directory() {
+        return directory;
     }
 
     long recoveryPoint() {
@@ -562,6 +574,16 @@ public final class PartitionLog implements AutoCloseable {
         } finally {
             closeFiles();
         }
+    }
+
+    /** 디스크에 내려 쓰지 않고 닫기 - 폴더째 지울 로그 */
+    synchronized void abandon() throws IOException {
+        closed = true;
+        closeFiles();
+    }
+
+    private synchronized boolean closed() {
+        return closed;
     }
 
     private void closeFiles() throws IOException {

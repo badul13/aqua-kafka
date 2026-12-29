@@ -70,7 +70,7 @@ public final class ClusterImage {
 
     public record TopicInfo(String name, UUID id, long createdAt, List<Partition> partitions) {
 
-        Optional<Partition> partition(int index) {
+        public Optional<Partition> partition(int index) {
             return index >= 0 && index < partitions.size() ? Optional.of(partitions.get(index)) : Optional.empty();
         }
 
@@ -194,6 +194,11 @@ public final class ClusterImage {
                         value.int32(LEADER), value.int32(LEADER_EPOCH), value.int32(PARTITION_EPOCH)));
                 case PARTITION_CHANGE -> partitions(value).replaceAll(partition ->
                         partition.index == value.int32(PARTITION_ID) ? partition.changed(value) : partition);
+                case REMOVE_TOPIC -> {
+                    String name = names.remove(value.uuid(TOPIC_ID));
+                    topics.remove(name);
+                    changed.remove(name);
+                }
                 case PRODUCER_IDS -> nextProducerId = value.int64(NEXT_PRODUCER_ID);
             }
         }

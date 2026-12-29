@@ -25,9 +25,27 @@ export function inOrder(topics: Topic[]): Topic[] {
   )
 }
 
-/** 토픽 이름 → 색 - 만든 순서대로라 새 토픽이 생겨도 기존 색 유지 */
-export function lineColors(ordered: Topic[]): Map<string, string> {
+/** 토픽 번호 → 색 */
+export type Painted = ReadonlyMap<string, string>
+
+/**
+ * 새 토픽은 남은 색 중 앞의 것 - 토픽이 생기거나 지워져도 나머지는 쓰던 색 그대로
+ *
+ * @returns 바뀐 것이 없으면 before 그대로
+ */
+export function paint(before: Painted, ordered: Topic[]): Painted {
+  if (ordered.length === before.size && ordered.every((topic) => before.has(topic.id))) return before
+  const kept = ordered.map((topic) => before.get(topic.id))
+  const left = LINES.filter((color) => !kept.includes(color))
   return new Map(
-    ordered.map((topic, index) => [topic.name, topic.name === OFFSETS_TOPIC ? REST : (LINES[index] ?? REST)]),
+    ordered.map((topic, index) => [
+      topic.id,
+      kept[index] ?? (topic.name === OFFSETS_TOPIC ? REST : (left.shift() ?? REST)),
+    ]),
   )
+}
+
+/** 토픽 이름 → 색 */
+export function lineColors(ordered: Topic[], painted: Painted): Map<string, string> {
+  return new Map(ordered.map((topic) => [topic.name, painted.get(topic.id) ?? REST]))
 }

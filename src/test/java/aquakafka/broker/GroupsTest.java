@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -512,8 +513,48 @@ class GroupsTest {
         }
     }
 
+    private void deleteTopic(String name) {
+        assertEquals(0, send(Api.DELETE_TOPICS, 5, new Struct().set(TOPIC_NAMES, List.of(name))).join().firstError());
+    }
+
+    @Test
+    void 토픽을_지우면_거기서_읽은_자리도_지움() throws IOException {
+        Consumer a = consumer();
+        a.joined(a.join());
+        a.sync(Map.of(a, "all")).join();
+        for (int partition = 0; partition < 4; partition++) {
+            assertEquals(ErrorCode.NONE, a.commit(partition, 10));
+        }
+        deleteTopic("t");
+        assertEquals(ErrorCode.NONE, a.heartbeat());
+        assertEquals(List.of(), group().offsets());
+        // 같은 이름으로 다시 만들어도 이어받지 않음
+        node.createTopic("t", 4);
+        assertEquals(-1, offset(0));
+        restart();
+        assertEquals(-1, offset(0));
+        assertEquals("Stable", state());
+    }
+
+    @Test
+    void 그룹을_저장하던_토픽을_지우면_그룹도_모두_없어짐() {
+        Consumer a = consumer();
+        a.joined(a.join());
+        a.sync(Map.of(a, "all")).join();
+        deleteTopic("__consumer_offsets");
+        assertEquals(ErrorCode.NOT_COORDINATOR, a.heartbeat());
+        assertEquals(List.of(), broker.groups());
+        // 다시 물으면 새로 만듦
+        assertEquals(1, coordinator().int32(NODE_ID));
+        assertEquals(ErrorCode.UNKNOWN_MEMBER_ID, a.heartbeat());
+        Consumer b = consumer();
+        b.joined(b.join());
+        assertEquals("all", assigned(b.sync(Map.of(b, "all"))));
+    }
+
     @Test
     void 깨진_파티션에_저장된_그룹만_사용_불가() throws IOException {
+        UUID offsets = topics.get("__consumer_offsets").orElseThrow().id();
         Consumer a = consumer();
         a.joined(a.join());
         a.sync(Map.of(a, "all")).join();
@@ -521,7 +562,7 @@ class GroupsTest {
         close();
         // 키의 종류는 맞고 내용이 모자란 기록 하나
         try (LogManager logs = new LogManager(data, LogConfig.DEFAULT)) {
-            PartitionLog log = logs.open("__consumer_offsets", broken, LogConfig.DEFAULT);
+            PartitionLog log = logs.open("__consumer_offsets", offsets, broken, LogConfig.DEFAULT);
             logs.add(log);
             log.append(RecordBatch.of(1, List.of(new KeyValue(ByteBuffer.wrap(new byte[] {0, 2, 0, 9}), null))), 0);
         }

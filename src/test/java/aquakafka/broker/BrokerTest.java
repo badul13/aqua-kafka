@@ -97,6 +97,21 @@ class BrokerTest {
         assertEquals(message, result.string(ERROR_MESSAGE));
     }
 
+    private List<Struct> delete(Struct... requested) {
+        return broker.handle(new RequestHeader(Api.DELETE_TOPICS, 6, 1, ""), new Struct()
+                .set(TOPICS, List.of(requested)), "/127.0.0.1", positions -> { }).join().structs(RESPONSES);
+    }
+
+    private UUID idOf(String name) {
+        return topics.get(name).orElseThrow().id();
+    }
+
+    /** "이름 오류 문구" */
+    private static List<String> texts(List<Struct> deleted) {
+        return deleted.stream().map(result -> result.string(NAME) + " " + ErrorCode.of(result.int16(ERROR_CODE)) + " "
+                + result.string(ERROR_MESSAGE)).toList();
+    }
+
     private int partitions(String name) {
         return topics.get(name).orElseThrow().partitions().size();
     }
@@ -249,6 +264,39 @@ class BrokerTest {
         assertEquals(List.of("a", "b"), results.stream().map(result -> result.string(NAME)).toList());
         assertEquals("Duplicate topic name.", results.getFirst().string(ERROR_MESSAGE));
         assertEquals(List.of(1, 2), List.of(partitions("a"), partitions("b")));
+    }
+
+    @Test
+    void 토픽_삭제는_이름이나_번호로() throws IOException {
+        create(false, topic("a", 2, 1), topic("b", 1, 1), topic("c", 1, 1));
+        UUID a = idOf("a");
+        List<Struct> deleted = delete(ask("b", Uuids.ZERO), ask(null, a));
+        assertEquals(List.of("a NONE null", "b NONE null"), texts(deleted));
+        assertEquals(a, deleted.getFirst().uuid(TOPIC_ID));
+        assertEquals(List.of("c"), names(metadata(broker, 12, false, null)));
+        create(false, topic("a", 1, 1));
+        assertFalse(a.equals(idOf("a")));
+        close();
+        open(true);
+        assertEquals(List.of("a", "c"), topics.all().stream().map(Topic::name).toList());
+        assertEquals(1, partitions("a"));
+    }
+
+    @Test
+    void 삭제_거절_사유() {
+        create(false, topic("t", 1, 1), topic("other", 1, 1));
+        UUID t = idOf("t");
+        assertEquals(List.of("null INVALID_REQUEST Neither topic name nor id were specified.",
+                "t INVALID_REQUEST You may not specify both topic name and topic id."),
+                texts(delete(ask(null, Uuids.ZERO), ask("t", t))));
+        assertEquals(List.of("null INVALID_REQUEST Duplicate topic id.", "other INVALID_REQUEST Duplicate topic name."),
+                texts(delete(ask(null, t), ask("other", Uuids.ZERO), ask(null, t), ask("other", Uuids.ZERO))));
+        assertEquals(List.of("null UNKNOWN_TOPIC_ID This server does not host this topic ID.",
+                "none UNKNOWN_TOPIC_OR_PARTITION This server does not host this topic-partition."),
+                texts(delete(ask(null, UUID.randomUUID()), ask("none", Uuids.ZERO))));
+        assertEquals(List.of("t INVALID_REQUEST The provided topic name maps to an ID that was already supplied."),
+                texts(delete(ask(null, t), ask("t", Uuids.ZERO))));
+        assertEquals(List.of("other", "t"), topics.all().stream().map(Topic::name).toList());
     }
 
     @Test

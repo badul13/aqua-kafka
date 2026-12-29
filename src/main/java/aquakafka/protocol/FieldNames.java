@@ -247,7 +247,8 @@ public final class FieldNames {
     public static final FieldName<List<String>> GROUPS_NAMES = strings("GroupsNames");
     public static final FieldName<List<String>> GROUP_IDS = strings("Groups");
     public static final FieldName<List<String>> STATES_FILTER = strings("StatesFilter");
-    public static final FieldName<List<String>> TOPIC_NAMES = strings("Topics");
+    public static final FieldName<List<String>> SUBSCRIBED_TOPICS = strings("Topics");
+    public static final FieldName<List<String>> TOPIC_NAMES = strings("TopicNames");
     public static final FieldName<List<String>> TYPES_FILTER = strings("TypesFilter");
 
     public static final FieldName<List<UUID>> LOG_DIRS = uuids("LogDirs");

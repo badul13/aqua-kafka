@@ -8,10 +8,12 @@ import aquakafka.storage.PartitionLog;
 import aquakafka.util.BackgroundTimer;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +61,12 @@ public final class Replicas implements AutoCloseable {
         Replica replica = new Replica(nodeId, config, topic, assigned, log, () -> cluster, changes::submit);
         all.add(replica);
         return replica;
+    }
+
+    /** 지워진 토픽의 사본 - 가져오던 스레드에서는 다음 follow 때 빠짐 */
+    public void delete(Collection<Replica> unwanted) {
+        all.removeAll(Set.copyOf(unwanted));
+        unwanted.forEach(Replica::delete);
     }
 
     /** 사본들의 배치가 바뀌기 전에 - 어느 브로커가 켜져 있는지 */

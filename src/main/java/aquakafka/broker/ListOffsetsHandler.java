@@ -80,8 +80,7 @@ final class ListOffsetsHandler {
             return visible || spec == OffsetSpec.LATEST ? found(found.orElseThrow())
                     : new Struct().error(ErrorCode.NONE);
         } catch (IOException e) {
-            partition.logFailure("오프셋 조회", e);
-            return new Struct().error(ErrorCode.KAFKA_STORAGE_ERROR);
+            return new Struct().error(partition.failure("오프셋 조회", e));
         }
     }
 

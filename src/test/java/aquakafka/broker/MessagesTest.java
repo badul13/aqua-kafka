@@ -21,8 +21,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static aquakafka.protocol.FieldNames.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,6 +86,17 @@ class MessagesTest {
                         .set(PARTITIONS, partitions))));
     }
 
+    private void deleteTopic() {
+        assertEquals(0, send(Api.DELETE_TOPICS, 5, new Struct().set(TOPIC_NAMES, List.of("t"))).join().firstError());
+    }
+
+    /** 데이터 폴더에서 이 모양인 것 */
+    private List<Path> folders(String pattern) throws IOException {
+        try (Stream<Path> files = Files.list(data)) {
+            return files.filter(file -> file.getFileName().toString().matches(pattern)).sorted().toList();
+        }
+    }
+
     private static List<Integer> sizes(Struct response) {
         return response.structs(RESPONSES).getFirst().structs(PARTITIONS).stream()
                 .map(partition -> partition.bytes(RECORDS).remaining()).toList();
@@ -129,6 +146,86 @@ class MessagesTest {
                 .bytes(RECORDS);
         assertEquals(batch.slice(21, batch.capacity() - 21), read.slice(21, read.remaining() - 21));
         assertEquals(2L, produce(0, batch).int64(BASE_OFFSET));
+    }
+
+    @Test
+    void 지우고_다시_만든_토픽은_처음부터() throws IOException {
+        ByteBuffer batch = Batches.of(1, "hello", "world");
+        produce(0, batch);
+        produce(1, batch);
+        deleteTopic();
+        assertEquals(List.of(), folders("t-\\d"));
+        assertEquals(2, folders("t-\\d\\.[0-9a-f]{32}-delete").size());
+        assertEquals(List.of("0", "0"), Files.readAllLines(data.resolve("recovery-point-offset-checkpoint")));
+        assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(), (short) produce(0, batch).int16(ERROR_CODE));
+
+        node.createTopic("t", 2);
+        assertEquals(List.of(0), sizes(fetch(0, 1, 0).join()));
+        assertEquals(0L, produce(0, batch).int64(BASE_OFFSET));
+        assertEquals("version: 0\ntopic_id: " + Uuids.text(topics.get("t").orElseThrow().id()),
+                Files.readString(data.resolve("t-0").resolve("partition.metadata")));
+        node.close();
+        open();
+        assertEquals(List.of(batch.capacity()), sizes(fetch(0, 1, 0).join()));
+    }
+
+    @Test
+    void 지워지면_기다리던_읽기도_끝남() {
+        CompletableFuture<Struct> waiting = fetch(FOREVER, 1, 0, 0);
+        assertFalse(waiting.isDone());
+        deleteTopic();
+        waiting.join().structs(RESPONSES).getFirst().structs(PARTITIONS).forEach(partition ->
+                assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(), (short) partition.int16(ERROR_CODE)));
+    }
+
+    @Test
+    void 쓰고_읽는_도중에_지워도_고장이_아님() throws Exception {
+        ByteBuffer batch = Batches.of(1, "hello");
+        Set<Integer> expected = Set.of(0, (int) ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(),
+                (int) ErrorCode.NOT_LEADER_OR_FOLLOWER.code());
+        AtomicBoolean stopped = new AtomicBoolean();
+        Set<Integer> seen = ConcurrentHashMap.newKeySet();
+        try (ExecutorService clients = Executors.newFixedThreadPool(2)) {
+            clients.execute(() -> {
+                while (!stopped.get()) {
+                    seen.add(produce(0, batch.duplicate()).int16(ERROR_CODE));
+                }
+            });
+            clients.execute(() -> {
+                while (!stopped.get()) {
+                    seen.add(fetch(0, 1, 0).join().structs(RESPONSES).getFirst().structs(PARTITIONS).getFirst()
+                            .int16(ERROR_CODE));
+                }
+            });
+            for (int round = 0; round < 30; round++) {
+                Thread.sleep(5);
+                deleteTopic();
+                node.createTopic("t", 2);
+            }
+            stopped.set(true);
+        }
+        assertTrue(expected.containsAll(seen), seen.toString());
+    }
+
+    @Test
+    void 꺼져_있던_사이에_지워진_토픽의_폴더는_옆으로() throws IOException {
+        ByteBuffer batch = Batches.of(1, "hello");
+        produce(0, batch);
+        produce(1, batch);
+        node.close();
+        Files.writeString(data.resolve("t-0").resolve("partition.metadata"),
+                "version: 0\ntopic_id: " + Uuids.text(Uuids.random()));
+        // 번호를 적지 않던 때의 폴더 - 지금 토픽의 것으로
+        Files.delete(data.resolve("t-1").resolve("partition.metadata"));
+        open();
+        assertEquals(1, folders("t-0\\.[0-9a-f]{32}-stray").size());
+        assertEquals(1, folders("__cluster_metadata-0").size());
+        assertEquals(List.of(0, batch.capacity()), sizes(fetch(0, 1, 0, 0).join()));
+        assertEquals(0L, produce(0, batch).int64(BASE_OFFSET));
+        assertTrue(Files.exists(data.resolve("t-1").resolve("partition.metadata")));
+        node.close();
+        open();
+        assertEquals(1, folders(".*-stray").size());
     }
 
     @Test

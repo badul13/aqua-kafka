@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import aquakafka.protocol.Api;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.Struct;
 import aquakafka.storage.Batches;
@@ -14,6 +15,7 @@ import aquakafka.storage.FlushConfig;
 import aquakafka.storage.LogConfig;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -125,6 +127,48 @@ class ReplicationTest extends ReplicatedTopic {
         until(() -> isr().size() == 3);
         assertEquals(start, replica(down).log().startOffset());
         assertEquals(65, replica(down).log().endOffset());
+    }
+
+    private void deleteTopic() {
+        assertEquals(0, Cluster.send(cluster.node(leader), Api.DELETE_TOPICS, 5,
+                new Struct().set(TOPIC_NAMES, List.of("t"))).join().firstError());
+    }
+
+    @Test
+    void 지워지면_사본을_기다리던_쓰기도_끝남() throws Exception {
+        start(3);
+        write(1);
+        int down = followers().getFirst();
+        cluster.crash(down);
+        CompletableFuture<Struct> waiting = produce(ALL, LONG, Batches.of(1, "never"));
+        Thread.sleep(200);
+        assertFalse(waiting.isDone());
+        deleteTopic();
+        assertEquals(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION.code(), waiting.join().int16(ERROR_CODE));
+    }
+
+    @Test
+    void 꺼진_사이에_지우고_다시_만들어도_옛_메시지와_안_섞임() throws Exception {
+        start(3);
+        write(5);
+        int down = followers().getFirst();
+        cluster.crash(down);
+        deleteTopic();
+        until(() -> cluster.ids().stream().noneMatch(id -> cluster.node(id).topics().contains("t")));
+        cluster.ids().forEach(id -> assertFalse(Files.exists(folder(id))));
+
+        int first = cluster.ids().getFirst();
+        assertEquals(0, Cluster.create(cluster.node(first), "t", 1, 3).join().firstError());
+        awaitTopic();
+        // 꺼진 줄 아직 모르면 꺼진 브로커가 리더로 뽑혔다가 옮겨 감
+        until(() -> cluster.ids().contains(partition(first).leader()));
+        leader = partition(first).leader();
+        until(() -> partition(leader).leading());
+        assertEquals(0, produce(1, LONG, Batches.of(1, "new")).join().int16(ERROR_CODE));
+        cluster.start(down);
+        until(() -> isr().size() == 3);
+        assertSameFiles();
+        assertEquals(1, replica(down).log().endOffset());
     }
 
     @Test

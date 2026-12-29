@@ -34,6 +34,12 @@ for i in range(5):
     fetch(f'재시작 후 늘린 파티션 {i}', 12, name, tid, (i, 0, 1 << 20, {}))
 produce('재시작 후 늘린 파티션에 쓰기', 9, name, tid, (2, batch()), (3, batch()))
 
+name, tid = again('gone-a', '-v6')
+fetch('재시작 후 다시 만든 토픽', 12, name, tid, (0, 0, 1 << 20, {}), (1, 0, 1 << 20, {}))
+for one in ('b', 'c', 'd'):
+    both('재시작 후 지운 토픽 ' + one, 'Metadata', 12, dict(
+        Topics=[dict(Name=T(f'gone-{one}') + '-v6')], AllowAutoTopicCreation=False))
+
 name, tid = again('segments')
 for offset in range(0, 126, 7):
     fetch(f'재시작 후 {offset}부터', 12, name, tid, (0, offset, 1 << 22, {}), max_bytes=1 << 23)

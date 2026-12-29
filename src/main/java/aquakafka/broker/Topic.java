@@ -70,8 +70,13 @@ public record Topic(String name, UUID id, long createdAt, List<Partition> partit
             return known < leaderEpoch() ? ErrorCode.FENCED_LEADER_EPOCH : ErrorCode.UNKNOWN_LEADER_EPOCH;
         }
 
-        void logFailure(String work, IOException e) {
+        /** @return 클라이언트에게 알릴 코드 - 그 사이에 토픽이 지워져 파일이 닫혔으면 고장이 아님 */
+        ErrorCode failure(String work, IOException e) {
+            if (replica().deleted()) {
+                return ErrorCode.UNKNOWN_TOPIC_OR_PARTITION;
+            }
             System.err.printf("[aqua-kafka] %s-%d %s 실패: %s%n", topic, index(), work, e);
+            return ErrorCode.KAFKA_STORAGE_ERROR;
         }
     }
 
