@@ -151,6 +151,7 @@ public final class Broker implements AutoCloseable {
             case METADATA -> completedFuture(metadata(version, body));
             case API_VERSIONS -> completedFuture(apiVersions(header, body));
             case CREATE_TOPICS -> createTopics(header, body, clientHost);
+            case CREATE_PARTITIONS -> createPartitions(header, body, clientHost);
             case INIT_PRODUCER_ID -> initProducerId(body);
             case FIND_COORDINATOR -> completedFuture(groupHandler.findCoordinator(version, body));
             case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);
@@ -215,10 +216,19 @@ public final class Broker implements AutoCloseable {
 
     /** 컨트롤러에게 그대로 전달 - 컨트롤러가 다른 브로커면 응답 직후 이 브로커에는 아직 안 보일 수 있음, Kafka 와 같음 */
     private CompletableFuture<Struct> createTopics(RequestHeader header, Struct body, String clientHost) {
-        return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT).exceptionally(e -> new Struct()
-                .set(TOPICS, body.structs(TOPICS).stream().map(topic -> topic.only(NAME)
-                        .error(ErrorCode.REQUEST_TIMED_OUT)
-                        .set(ERROR_MESSAGE, "The request timed out.")).toList()));
+        return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT)
+                .exceptionally(e -> new Struct().set(TOPICS, timedOut(body.structs(TOPICS))));
+    }
+
+    private CompletableFuture<Struct> createPartitions(RequestHeader header, Struct body, String clientHost) {
+        return requests.forward(header, body, clientHost, CONTROLLER_TIMEOUT)
+                .exceptionally(e -> new Struct().set(RESULTS, timedOut(body.structs(TOPICS))));
+    }
+
+    /** 컨트롤러가 제때 답하지 않은 요청의 결과 - 토픽마다 하나 */
+    private static List<Struct> timedOut(List<Struct> requested) {
+        return requested.stream().map(topic -> topic.only(NAME).error(ErrorCode.REQUEST_TIMED_OUT)
+                .set(ERROR_MESSAGE, "The request timed out.")).toList();
     }
 
     /**

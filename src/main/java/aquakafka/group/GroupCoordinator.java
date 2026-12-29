@@ -37,7 +37,7 @@ public final class GroupCoordinator implements AutoCloseable {
     /**
      * __consumer_offsets 중 이 브로커가 맡은 파티션
      *
-     * @param partitions 토픽 전체의 파티션 수 - 토픽이 없으면 0
+     * @param partitions 그룹을 나누는 파티션 수 - 토픽이 없으면 0
      */
     private record Shards(int partitions, Map<Integer, GroupShard> led) {
 
@@ -85,7 +85,8 @@ public final class GroupCoordinator implements AutoCloseable {
                 shard.close();
             }
         });
-        shards = new Shards(partitions, opened);
+        // 도중에 늘려도 저장된 그룹을 찾던 자리는 그대로 - 새 수는 다시 켠 뒤부터 (GroupCoordinatorService.startup)
+        shards = new Shards(shards.partitions == 0 ? partitions : shards.partitions, opened);
     }
 
     /** 하던 저장은 마저 하고 멈춤 - 쓰는 중에 끊으면 파일이 닫혀 버림 */
@@ -115,8 +116,13 @@ public final class GroupCoordinator implements AutoCloseable {
                 refusal -> completedFuture(failed.apply(refusal)));
     }
 
+    /** 그룹이 저장되는 __consumer_offsets 파티션 */
+    public int partitionOf(String groupId) {
+        return partitionOf(groupId, shards.partitions);
+    }
+
     /** 음수 해시의 절댓값, 뒤집을 수 없는 최솟값은 0 (Utils.abs) */
-    public static int partitionOf(String groupId, int partitions) {
+    private static int partitionOf(String groupId, int partitions) {
         int hash = groupId.hashCode();
         return (hash == Integer.MIN_VALUE ? 0 : Math.abs(hash)) % partitions;
     }

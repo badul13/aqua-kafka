@@ -51,6 +51,38 @@ for v in range(2, 8):
     one('수동 빈 목록', topic(n('m8'), -1, -1, Assignments=asg((0, []))))
     one('섞임', topic(n('mix')), topic('a b'), topic(n('ok')))
 
+# CreatePartitions - 버전마다 같은 시나리오
+for v in range(0, 4):
+    n = lambda s: f'grow-{s}-{run}-v{v}'
+    more = lambda name, count, added=None: dict(Name=name, Count=count, Assignments=None if added is None else [
+        dict(BrokerIds=list(b)) for b in added])
+    grow = lambda label, *ts, **k: each(label, 'CreatePartitions', v, lambda p: dict(Topics=list(ts), TimeoutMs=10000, **k))
+    create_all([n('a'), n('b'), n('c')], 2)
+    grow('검사만', more(n('a'), 4), ValidateOnly=True)
+    grow('정상', more(n('a'), 4))
+    grow('같은 수', more(n('a'), 4))
+    grow('줄이기', more(n('a'), 3))
+    grow('0개', more(n('a'), 0))
+    grow('음수', more(n('a'), -1))
+    grow('없는 토픽', more(n('none'), 4))
+    grow('빈 이름', more('', 4))
+    grow('빈 목록')
+    grow('중복', more(n('b'), 4), more(n('b'), 5), more(n('c'), 3))
+    grow('섞임', more(n('b'), 3), more(n('none'), 4), more(n('c'), 3))
+    grow('수동 배치', more(n('b'), 5, [[1], [1]]))
+    grow('수동 개수 모자람', more(n('b'), 8, [[1]]))
+    grow('수동 개수 넘침', more(n('b'), 6, [[1], [1]]))
+    grow('수동 빈 목록', more(n('b'), 6, []))
+    grow('수동 없는 브로커', more(n('b'), 6, [[9]]))
+    grow('수동 같은 브로커', more(n('b'), 6, [[1, 1]]))
+    grow('수동 빈 브로커 목록', more(n('b'), 6, [[]]))
+    grow('수동 사본 수 다름', more(n('b'), 6, [[1, 2]]))
+    time.sleep(0.5)
+    for name in ('a', 'b', 'c'):
+        both('늘린 뒤 ' + name, 'Metadata', 12, dict(Topics=[dict(Name=n(name))]))
+    produce('늘린 파티션', 9, n('a'), ids(n('a')), (0, batch()), (3, batch(n=2)), (4, batch()))
+    fetch('늘린 파티션', 12, n('a'), ids(n('a')), (3, 0, 1 << 20, {}))
+
 time.sleep(1)
 for port in (REAL, OURS):
     call(port, 'CreateTopics', 7, dict(Topics=[dict(Name=T('meta'), NumPartitions=3, ReplicationFactor=1)], timeoutMs=10000))

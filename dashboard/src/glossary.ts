@@ -154,6 +154,7 @@ const FIELD_GLOSS: Record<string, string> = {
 
 /** 요청 종류에 따라 뜻이 다른 이름 */
 const API_GLOSS: Record<string, Record<string, string>> = {
+  CreatePartitions: { Count: '늘린 뒤 파티션 수', Results: '토픽별 결과' },
   FindCoordinator: { Key: '찾는 이름' },
   SyncGroup: { Assignments: '멤버별 배정' },
   OffsetFetch: { Metadata: '메모' },

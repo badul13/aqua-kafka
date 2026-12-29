@@ -128,13 +128,13 @@ public final class ClusterHistory {
         return !wasLeaving && now.leaving() ? Optional.of(Kind.LEAVING) : Optional.empty();
     }
 
-    /** 토픽 하나에서 달라진 것 - 파티션마다 따로 */
+    /** 토픽 하나에서 달라진 것 - 파티션마다 따로, 새로 늘린 파티션은 생략 */
     private static Stream<Change> moved(long at, ClusterImage.TopicInfo was, ClusterImage.TopicInfo now,
                                         ClusterImage after) {
         // 안 바뀐 토픽은 같은 객체
-        return was == now ? Stream.empty() : now.partitions().stream().flatMap(partition ->
-                moved(was.partitions().get(partition.index()), partition, after).stream()
-                        .map(what -> new Change(at, what, now.name(), partition.index())));
+        return was == now ? Stream.empty() : was.partitions().stream().flatMap(before ->
+                moved(before, now.partitions().get(before.index()), after).stream()
+                        .map(what -> new Change(at, what, now.name(), before.index())));
     }
 
     /** 파티션 하나에서 달라진 것 - 브로커가 빠져서 isr 도 준 것은 생략 */

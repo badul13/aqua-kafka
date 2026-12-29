@@ -82,6 +82,15 @@ class ClusterHistoryTest {
     }
 
     @Test
+    void 늘린_파티션은_생략() throws IOException {
+        image = Images.of(partition(0, List.of(1, 2), List.of(1, 2), 1));
+        save(10, List.of(partition(1, List.of(2, 1), List.of(2, 1), 2).record(new UUID(1, 1))));
+        assertHistory();
+        isr(20, 1, List.of(2));
+        assertHistory("20 BEHIND 1 {t=[1]}");
+    }
+
+    @Test
     void 리더마다_따로_저장한_같은_변경은_한_줄로() throws IOException {
         image = Images.of(partition(0, List.of(1, 2, 3), List.of(1, 2, 3), 1),
                 partition(1, List.of(2, 1, 3), List.of(2, 1, 3), 2));

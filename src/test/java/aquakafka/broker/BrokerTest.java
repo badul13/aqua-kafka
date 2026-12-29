@@ -79,6 +79,28 @@ class BrokerTest {
         assertEquals(message, result.string(ERROR_MESSAGE));
     }
 
+    /** @param added 새 파티션마다 사본을 둘 브로커 - null 이면 자동 */
+    private static Struct grown(String name, int count, List<List<Integer>> added) {
+        return new Struct().set(NAME, name).set(COUNT, count).set(ASSIGNMENTS, added == null ? null
+                : added.stream().map(brokers -> new Struct().set(BROKER_IDS, brokers)).toList());
+    }
+
+    private List<Struct> addPartitions(boolean validateOnly, Struct... requested) {
+        return broker.handle(new RequestHeader(Api.CREATE_PARTITIONS, 3, 1, ""), new Struct()
+                .set(TOPICS, List.of(requested)).set(VALIDATE_ONLY, validateOnly), "/127.0.0.1", positions -> { })
+                .join().structs(RESULTS);
+    }
+
+    private void assertNotGrown(ErrorCode error, String message, Struct requested) {
+        Struct result = addPartitions(false, requested).getFirst();
+        assertEquals(error, ErrorCode.of(result.int16(ERROR_CODE)));
+        assertEquals(message, result.string(ERROR_MESSAGE));
+    }
+
+    private int partitions(String name) {
+        return topics.get(name).orElseThrow().partitions().size();
+    }
+
     private static Struct ask(String name, UUID id) {
         return new Struct().set(NAME, name).set(TOPIC_ID, id);
     }
@@ -184,6 +206,49 @@ class BrokerTest {
         List<Struct> results = create(false, topic("big", 10_001, 1), topic("small", 1, 1));
         results.forEach(result -> assertEquals(ErrorCode.POLICY_VIOLATION.code(), result.int16(ERROR_CODE)));
         assertFalse(topics.contains("small"));
+    }
+
+    @Test
+    void 파티션을_늘려도_있던_파티션은_그대로() throws IOException {
+        create(false, topic("t", 2, 1));
+        Topic before = topics.get("t").orElseThrow();
+        assertEquals(0, addPartitions(false, grown("t", 5, null)).getFirst().int16(ERROR_CODE));
+        Topic after = topics.get("t").orElseThrow();
+        assertEquals(before.id(), after.id());
+        assertEquals(List.of(0, 1, 2, 3, 4), after.partitions().stream().map(Topic.Partition::index).toList());
+        assertTrue(after.partitions().stream().allMatch(Topic.Partition::leading));
+        close();
+        open(true);
+        assertEquals(5, partitions("t"));
+    }
+
+    @Test
+    void 파티션_추가_거절_사유() {
+        create(false, topic("t", 2, 1));
+        assertNotGrown(ErrorCode.UNKNOWN_TOPIC_OR_PARTITION, null, grown("none", 3, null));
+        assertNotGrown(ErrorCode.INVALID_PARTITIONS, "Topic already has 2 partition(s).", grown("t", 2, null));
+        assertNotGrown(ErrorCode.INVALID_PARTITIONS,
+                "The topic t currently has 2 partition(s); 1 would not be an increase.", grown("t", 1, null));
+        assertNotGrown(ErrorCode.INVALID_REPLICA_ASSIGNMENT, "Attempted to add 2 additional partition(s), but only 1"
+                + " assignment(s) were specified.", grown("t", 4, List.of(List.of(1))));
+        assertNotGrown(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
+                "The manual partition assignment includes broker 9, but no such broker is registered.",
+                grown("t", 3, List.of(List.of(9))));
+        assertEquals(2, partitions("t"));
+        assertEquals(0, addPartitions(false, grown("t", 4, List.of(List.of(1), List.of(1)))).getFirst()
+                .int16(ERROR_CODE));
+        assertEquals(4, partitions("t"));
+    }
+
+    @Test
+    void 파티션_추가도_검사만_가능하고_중복_이름은_둘_다_거절() {
+        create(false, topic("a", 1, 1), topic("b", 1, 1));
+        assertEquals(0, addPartitions(true, grown("a", 3, null)).getFirst().int16(ERROR_CODE));
+        assertEquals(1, partitions("a"));
+        List<Struct> results = addPartitions(false, grown("a", 3, null), grown("a", 4, null), grown("b", 2, null));
+        assertEquals(List.of("a", "b"), results.stream().map(result -> result.string(NAME)).toList());
+        assertEquals("Duplicate topic name.", results.getFirst().string(ERROR_MESSAGE));
+        assertEquals(List.of(1, 2), List.of(partitions("a"), partitions("b")));
     }
 
     @Test

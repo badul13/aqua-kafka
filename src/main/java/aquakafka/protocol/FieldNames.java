@@ -73,6 +73,7 @@ public final class FieldNames {
     public static final FieldName<Integer> COMMITTED_LEADER_EPOCH = int32("CommittedLeaderEpoch");
     public static final FieldName<Integer> CONTROLLER_ID = int32("ControllerId");
     public static final FieldName<Integer> CORRELATION_ID = int32("CorrelationId");
+    public static final FieldName<Integer> COUNT = int32("Count");
     public static final FieldName<Integer> CRC = int32("Crc");
     public static final FieldName<Integer> CURRENT_LEADER_EPOCH = int32("CurrentLeaderEpoch");
     public static final FieldName<Integer> EPOCH = int32("Epoch");

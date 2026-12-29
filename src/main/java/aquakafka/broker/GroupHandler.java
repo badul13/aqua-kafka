@@ -91,8 +91,7 @@ final class GroupHandler {
             create.accept(TopicNames.CONSUMER_OFFSETS);
             return Located.refused(ErrorCode.COORDINATOR_NOT_AVAILABLE);
         }
-        List<Topic.Partition> partitions = offsets.get().partitions();
-        int leader = partitions.get(GroupCoordinator.partitionOf(key, partitions.size())).leader();
+        int leader = offsets.get().partitions().get(groups.partitionOf(key)).leader();
         return topics.cluster().member(leader).filter(ClusterImage.Member::alive).map(Located::at)
                 .orElseGet(() -> Located.refused(ErrorCode.COORDINATOR_NOT_AVAILABLE));
     }

@@ -41,10 +41,6 @@ final class PartitionChanges {
         }
     }
 
-    /** @param records 저장할 기록 - 바뀐 것이 없으면 빈 목록 */
-    record Plan(Struct response, List<KeyValue> records) {
-    }
-
     /** 파티션 하나를 이렇게 바꿈 - 지금과 같으면 기록 없음 */
     private record Target(List<Integer> isr, int leader) {
     }

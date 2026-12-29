@@ -60,6 +60,7 @@ public record Narration(String question, String answer, String group, List<Strin
             case API_VERSIONS -> apiVersions(response);
             case METADATA -> metadata(header.version(), request, response);
             case CREATE_TOPICS -> createTopics(request, response);
+            case CREATE_PARTITIONS -> createPartitions(request, response);
             case FIND_COORDINATOR -> GroupNarration.findCoordinator(request, response);
             case JOIN_GROUP -> GroupNarration.join(request, response);
             case SYNC_GROUP -> GroupNarration.sync(request, response);
@@ -121,25 +122,46 @@ public record Narration(String question, String answer, String group, List<Strin
 
     private static Narration createTopics(Struct request, Struct response) {
         boolean check = request.bool(VALIDATE_ONLY);
-        String question = check ? "생성 가능 여부 확인" : "토픽 생성";
         List<Struct> results = response.structs(TOPICS);
         if (results.size() != 1) {
-            long failed = results.stream().filter(result -> result.int16(ERROR_CODE) != 0).count();
-            List<String> parts = new ArrayList<>();
-            if (failed < results.size()) {
-                parts.add((results.size() - failed) + "개 " + (check ? "가능" : "완료"));
-            }
-            if (failed > 0) {
-                parts.add(failed + "개 거절");
-            }
-            return about(results, "토픽 " + results.size() + "개 " + (check ? "생성 가능 여부 확인" : "생성"),
-                    parts.isEmpty() ? "대상 없음" : String.join(" · ", parts), failed > 0);
+            return many(results, "토픽 " + results.size() + "개 " + (check ? "생성 가능 여부 확인" : "생성"), check);
         }
-        Struct result = results.getFirst();
-        int error = result.int16(ERROR_CODE);
-        String answer = error != 0 ? reason(error)
-                : (check ? "가능" : "완료") + " · 파티션 " + result.int32(NUM_PARTITIONS) + "개";
-        return about(results, question, answer, error != 0);
+        return one(results, check ? "생성 가능 여부 확인" : "토픽 생성",
+                done(check) + " · 파티션 " + results.getFirst().int32(NUM_PARTITIONS) + "개");
+    }
+
+    private static Narration createPartitions(Struct request, Struct response) {
+        boolean check = request.bool(VALIDATE_ONLY);
+        String question = check ? "파티션 추가 가능 여부 확인" : "파티션 추가";
+        List<Struct> results = response.structs(RESULTS);
+        if (results.size() != 1) {
+            return many(results, "토픽 " + results.size() + "개 " + question, check);
+        }
+        // 응답에는 개수가 없음 - 요청에 적은 늘린 뒤의 수
+        return one(results, question, done(check) + " · 파티션 " + request.structs(TOPICS).getFirst().int32(COUNT) + "개");
+    }
+
+    private static String done(boolean check) {
+        return check ? "가능" : "완료";
+    }
+
+    /** 토픽 하나를 바꾼 결과 */
+    private static Narration one(List<Struct> results, String question, String done) {
+        int error = results.getFirst().int16(ERROR_CODE);
+        return about(results, question, error != 0 ? reason(error) : done, error != 0);
+    }
+
+    /** 토픽 여러 개를 바꾼 결과 */
+    private static Narration many(List<Struct> results, String question, boolean check) {
+        long failed = results.stream().filter(result -> result.int16(ERROR_CODE) != 0).count();
+        List<String> parts = new ArrayList<>();
+        if (failed < results.size()) {
+            parts.add((results.size() - failed) + "개 " + done(check));
+        }
+        if (failed > 0) {
+            parts.add(failed + "개 거절");
+        }
+        return about(results, question, parts.isEmpty() ? "대상 없음" : String.join(" · ", parts), failed > 0);
     }
 
     static String reason(int code) {

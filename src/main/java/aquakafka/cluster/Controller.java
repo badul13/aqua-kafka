@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
@@ -45,6 +46,8 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
     private static final int PRODUCER_ID_BLOCK = 1000;
     private static final int INACTIVE = -1;
     private static final int SESSION_CHECKS = 10;
+    /** 브로커가 받아 전달하는 요청 */
+    private static final Set<Api> FORWARDED = Set.of(Api.CREATE_TOPICS, Api.CREATE_PARTITIONS);
 
     /** 확정된 모습을 받을 곳 - 한 스레드에서 차례로 */
     public interface Publisher {
@@ -419,14 +422,19 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         if (problem != ErrorCode.NONE) {
             return completedFuture(new Struct().error(problem));
         }
-        PartitionChanges.Plan plan = new PartitionChanges(planned).alterIsr(request);
+        Plan plan = new PartitionChanges(planned).alterIsr(request);
         return write(plan.records(), plan.response());
     }
 
-    private synchronized CompletableFuture<Struct> createTopics(Struct request) {
+    /** 클라이언트가 토픽을 바꾸는 요청 */
+    private synchronized CompletableFuture<Struct> changeTopics(Api api, Struct request) {
         checkActive();
-        TopicCreation.Plan plan = new TopicCreation(planned, config.defaultPartitions(),
-                config.replication().defaultReplicas(), folder.ignoresCase()).plan(request);
+        Plan plan = switch (api) {
+            case CREATE_TOPICS -> new TopicCreation(planned, config.defaultPartitions(),
+                    config.replication().defaultReplicas(), folder.ignoresCase()).plan(request);
+            case CREATE_PARTITIONS -> new PartitionAddition(planned).plan(request);
+            default -> throw new IllegalArgumentException(api.toString());
+        };
         return write(plan.records(), plan.response());
     }
 
@@ -437,14 +445,14 @@ public final class Controller implements Quorum.Listener, AutoCloseable {
         try {
             ByteBuffer in = envelope.bytes(REQUEST_DATA).duplicate();
             header = RequestHeader.read(in, Spans.NONE);
-            if (header.api() != Api.CREATE_TOPICS) {
+            if (!FORWARDED.contains(header.api())) {
                 return completedFuture(new Struct().error(ErrorCode.INVALID_REQUEST));
             }
             body = Codec.read(header.api().request(), header.version(), in, Spans.NONE);
         } catch (InvalidRequestException e) {
             return completedFuture(new Struct().error(ErrorCode.INVALID_REQUEST));
         }
-        return createTopics(body).thenApply(result -> {
+        return changeTopics(header.api(), body).thenApply(result -> {
             if (result.has(ERROR_CODE)) {
                 return result;
             }

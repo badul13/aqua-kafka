@@ -51,7 +51,8 @@ public final class ClusterImage {
     public record Partition(int index, List<Integer> replicas, List<Integer> isr, int leader, int leaderEpoch,
                             int epoch) {
 
-        private KeyValue record(UUID topicId) {
+        /** 이 파티션을 만드는 기록 */
+        KeyValue record(UUID topicId) {
             return MetadataRecords.Kind.PARTITION.record(new Struct().set(PARTITION_ID, index)
                     .set(TOPIC_ID, topicId).set(REPLICAS, replicas).set(ISR, isr).set(LEADER, leader)
                     .set(LEADER_EPOCH, leaderEpoch).set(PARTITION_EPOCH, epoch));

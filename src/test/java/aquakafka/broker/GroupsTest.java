@@ -498,6 +498,21 @@ class GroupsTest {
     }
 
     @Test
+    void 저장할_토픽의_파티션을_늘려도_그룹의_자리는_그대로() {
+        Consumer a = consumer();
+        a.joined(a.join());
+        assertEquals(ErrorCode.NONE, error(a.sync(Map.of(a, "all"))));
+        // 자리가 바뀌면 비어 있는 파티션에서 찾아 없는 멤버로 거절
+        for (int count : List.of(4, 7)) {
+            assertEquals(0, send(Api.CREATE_PARTITIONS, 3, new Struct().set(VALIDATE_ONLY, false).set(TOPICS, List.of(
+                    new Struct().set(NAME, "__consumer_offsets").set(COUNT, count).set(ASSIGNMENTS, null))))
+                    .join().structs(RESULTS).getFirst().int16(ERROR_CODE));
+            assertEquals(ErrorCode.NONE, a.heartbeat());
+            assertEquals(0, findCoordinator().int16(ERROR_CODE));
+        }
+    }
+
+    @Test
     void 깨진_파티션에_저장된_그룹만_사용_불가() throws IOException {
         Consumer a = consumer();
         a.joined(a.join());

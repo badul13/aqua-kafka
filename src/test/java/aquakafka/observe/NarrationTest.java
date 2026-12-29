@@ -74,6 +74,21 @@ class NarrationTest {
         assertEquals(new Narration("토픽 0개 생성", "대상 없음", List.of(), false, false), create(false));
     }
 
+    private Narration grow(boolean check, int count, String... names) {
+        return tell(Api.CREATE_PARTITIONS, 3, new Struct().set(VALIDATE_ONLY, check).set(TOPICS, Stream.of(names)
+                .map(name -> new Struct().set(NAME, name).set(COUNT, count).set(ASSIGNMENTS, null)).toList()));
+    }
+
+    @Test
+    void 파티션_추가() {
+        create(false, "a", "b");
+        assertEquals(new Narration("파티션 추가 가능 여부 확인", "가능 · 파티션 3개", List.of("a"), false, false), grow(true, 3, "a"));
+        assertEquals(new Narration("파티션 추가", "완료 · 파티션 3개", List.of("a"), false, false), grow(false, 3, "a"));
+        assertEquals(new Narration("파티션 추가", "잘못된 파티션 수", List.of("a"), false, true), grow(false, 3, "a"));
+        assertEquals(new Narration("토픽 2개 파티션 추가", "1개 완료 · 1개 거절", List.of("a", "b"), false, true),
+                grow(false, 3, "a", "b"));
+    }
+
     @Test
     void 토픽_조회() {
         create(false, "a", "b");
@@ -222,7 +237,7 @@ class NarrationTest {
 
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "19가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "20가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));

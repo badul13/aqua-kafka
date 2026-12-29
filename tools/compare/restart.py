@@ -6,9 +6,9 @@
 from client import *
 
 
-def again(name):
+def again(name, suffix=''):
     """Kafka 는 켜진 뒤에도 파티션을 하나씩 리더로 올림 - 그동안의 쓰기는 거절하므로 모두 끝난 뒤부터"""
-    topic, started = T(name), time.time()
+    topic, started = T(name) + suffix, time.time()
     partitions = call(REAL, 'Metadata', 12, dict(Topics=[dict(Name=topic)]))['Topics'][0]['Partitions']
     asked = dict(ReplicaId=-1, Topics=[dict(Name=topic, Partitions=[
         dict(PartitionIndex=one['PartitionIndex'], Timestamp=-1) for one in partitions])])
@@ -28,6 +28,11 @@ produce('이어지는 순번', 9, name, tid, (2, batch(pid=9003, epoch=0, seq=6)
 produce('옛 epoch', 9, name, tid, (1, batch(pid=9002, epoch=0, seq=4)))
 produce('순번 건너뜀', 9, name, tid, (2, batch(pid=9004, epoch=0, seq=9)))
 produce('순번 한 바퀴 뒤', 9, name, tid, (2, batch(pid=9004, epoch=0, seq=2)))
+
+name, tid = again('grow-a', '-v3')
+for i in range(5):
+    fetch(f'재시작 후 늘린 파티션 {i}', 12, name, tid, (i, 0, 1 << 20, {}))
+produce('재시작 후 늘린 파티션에 쓰기', 9, name, tid, (2, batch()), (3, batch()))
 
 name, tid = again('segments')
 for offset in range(0, 126, 7):

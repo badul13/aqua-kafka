@@ -9,9 +9,7 @@ import aquakafka.storage.KeyValue;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
@@ -22,10 +20,6 @@ import java.util.TreeMap;
 final class TopicCreation {
 
     private static final int MAX_PARTITIONS_PER_REQUEST = 10_000;
-
-    /** @param records 저장할 기록 - 만들 것이 없으면 빈 목록 */
-    record Plan(Struct response, List<KeyValue> records) {
-    }
 
     private final ClusterImage image;
     private final int defaultPartitions;
@@ -42,12 +36,9 @@ final class TopicCreation {
 
     Plan plan(Struct request) {
         Map<String, Struct> requested = new LinkedHashMap<>();
-        Set<String> duplicates = new LinkedHashSet<>();
-        for (Struct topic : request.structs(TOPICS)) {
-            if (requested.put(topic.string(NAME), topic) != null) {
-                duplicates.add(topic.string(NAME));
-            }
-        }
+        request.structs(TOPICS).forEach(topic -> requested.put(topic.string(NAME), topic));
+        Set<String> duplicates = Plan.repeated(request.structs(TOPICS).stream().map(topic -> topic.string(NAME))
+                .toList());
         duplicates.forEach(requested::remove);
         boolean metadataLog = requested.remove(TopicNames.CLUSTER_METADATA) != null;
         if (partitionCount(requested.values()) > MAX_PARTITIONS_PER_REQUEST) {
@@ -172,7 +163,7 @@ final class TopicCreation {
                 throw new Rejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT,
                         "Found multiple manual partition assignments for partition " + partition);
             }
-            checkAssignment(brokers, replicas);
+            Placement.check(image, brokers, replicas);
             replicas = OptionalInt.of(brokers.size());
         }
         for (int i = 0; i < placed.size(); i++) {
@@ -184,41 +175,10 @@ final class TopicCreation {
         return List.copyOf(placed.values());
     }
 
-    private void checkAssignment(List<Integer> brokers, OptionalInt previous) {
-        if (brokers.isEmpty()) {
-            throw assignment("includes an empty replica list.");
-        }
-        Set<Integer> seen = new HashSet<>();
-        for (int broker : brokers.stream().sorted().toList()) {
-            if (image.member(broker).isEmpty()) {
-                throw assignment("includes broker " + broker + ", but no such broker is registered.");
-            }
-            if (!seen.add(broker)) {
-                throw assignment("includes the broker " + broker + " more than once.");
-            }
-        }
-        if (previous.isPresent() && previous.getAsInt() != brokers.size()) {
-            throw assignment("includes a partition with " + brokers.size() + " replica(s), but this is not consistent"
-                    + " with previous partitions, which have " + previous.getAsInt() + " replica(s).");
-        }
-    }
-
-    private static Rejected assignment(String rest) {
-        return new Rejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT, "The manual partition assignment " + rest);
-    }
-
-    /** 켜진 사본이 처음부터 isr, 그중 첫 번째가 리더 */
     private ClusterImage.TopicInfo build(String name, List<List<Integer>> placed) {
         List<ClusterImage.Partition> partitions = new ArrayList<>();
         for (List<Integer> replicas : placed) {
-            int index = partitions.size();
-            List<Integer> isr = replicas.stream()
-                    .filter(id -> image.member(id).filter(ClusterImage.Member::active).isPresent()).toList();
-            if (isr.isEmpty()) {
-                throw new Rejected(ErrorCode.INVALID_REPLICA_ASSIGNMENT, "All brokers specified in the manual partition"
-                        + " assignment for partition " + index + " are fenced or in controlled shutdown.");
-            }
-            partitions.add(new ClusterImage.Partition(index, List.copyOf(replicas), isr, isr.getFirst(), 0, 0));
+            partitions.add(Placement.partition(image, partitions.size(), replicas));
         }
         return new ClusterImage.TopicInfo(name, Uuids.random(), 0, partitions);
     }

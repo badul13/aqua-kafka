@@ -88,6 +88,24 @@ class ClusterTest {
     }
 
     @Test
+    void 늘린_파티션도_사본_수가_같고_모두에게_보임() throws Exception {
+        cluster.startAll(1, 2, 3);
+        create(cluster.node(1), "t", 1, 2).join();
+        Struct grown = Cluster.send(cluster.node(others(controller()).getFirst()), Api.CREATE_PARTITIONS, 3,
+                new Struct().set(VALIDATE_ONLY, false).set(TOPICS, List.of(new Struct().set(NAME, "t").set(COUNT, 4)
+                        .set(ASSIGNMENTS, null)))).join();
+        assertEquals(0, grown.structs(RESULTS).getFirst().int16(ERROR_CODE));
+        for (int id : cluster.ids()) {
+            Node node = cluster.node(id);
+            until(() -> node.topics().get("t").filter(topic -> topic.partitions().size() == 4).isPresent());
+            for (Topic.Partition partition : node.topics().get("t").orElseThrow().partitions()) {
+                assertEquals(2, partition.replicas().size());
+                assertEquals(partition.replicas().contains(id), partition.stored().isPresent());
+            }
+        }
+    }
+
+    @Test
     void 컨트롤러가_죽으면_남은_둘이_새로_뽑아_이어감() throws Exception {
         cluster.startAll(1, 2, 3);
         create(cluster.node(1), "before", 1, 1).join();

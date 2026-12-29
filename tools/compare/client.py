@@ -155,12 +155,16 @@ def ids(name):
     return {p: call(p, 'Metadata', 12, dict(Topics=[dict(Name=name)]))['Topics'][0]['TopicId'] for p in (REAL, OURS)}
 
 
-def create(name, partitions=1):
+def create_all(names, partitions=1):
     for port in (REAL, OURS):
-        call(port, 'CreateTopics', 7, dict(Topics=[dict(Name=name, NumPartitions=partitions, ReplicationFactor=1)],
-                                           timeoutMs=10000))
+        call(port, 'CreateTopics', 7, dict(timeoutMs=10000, Topics=[
+            dict(Name=name, NumPartitions=partitions, ReplicationFactor=1) for name in names]))
     time.sleep(0.5)
-    return ids(name)
+    return [ids(name) for name in names]
+
+
+def create(name, partitions=1):
+    return create_all([name], partitions)[0]
 
 
 def each(label, api, v, make):
@@ -171,8 +175,11 @@ def each(label, api, v, make):
 
 
 def ordered(response):
-    """파티션 순서 - Kafka 는 해시 순서라 비교 전에 정렬"""
+    """토픽과 파티션 순서 - Kafka 는 해시 순서라 비교 전에 정렬"""
     if isinstance(response, dict):
+        # 바꾼 토픽마다 한 줄인 결과
+        if 'Results' in response:
+            response['Results'].sort(key=lambda one: one['Name'])
         for topics in ('Topics', 'Responses'):
             for topic in response.get(topics) or []:
                 for partitions in ('Partitions', 'PartitionResponses'):
