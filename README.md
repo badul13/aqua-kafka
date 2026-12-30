@@ -47,9 +47,9 @@ build/install/aqua-kafka/bin/aqua-kafka --node-id 1 --log-dir data/1 --dashboard
 
 ## 지원하는 것
 
-토픽 생성과 조회, 메시지 쓰기와 읽기, 멱등 프로듀서, 컨슈머 그룹, 보관 기간이 지난 로그 삭제, 복제와 리더 선출을 지원합니다. 전체 요청은 [Api](src/main/java/aquakafka/protocol/Api.java) 에 있습니다.
+토픽 생성·조회·삭제와 파티션 추가, 메시지 쓰기와 읽기, 멱등 프로듀서, 컨슈머 그룹, 보관 기간이 지난 로그 삭제, 복제와 리더 선출을 지원합니다. 전체 요청은 [Api](src/main/java/aquakafka/protocol/Api.java) 에 있습니다.
 
-트랜잭션, compaction, 인증, 토픽 삭제, 토픽별 설정은 없습니다. 컨슈머 그룹은 `classic` 프로토콜만 지원하고, snappy·lz4·zstd 로 압축한 메시지는 내용 검사 없이 저장합니다.
+트랜잭션, compaction, 인증은 없습니다. 토픽별 설정은 조회만 지원합니다. 컨슈머 그룹은 `classic` 프로토콜만 지원하고, snappy·lz4·zstd 로 압축한 메시지는 내용 검사 없이 저장합니다.
 
 Kafka 4.3.0 과 응답·저장 파일 비교: `bash tools/compare/run.sh`
 

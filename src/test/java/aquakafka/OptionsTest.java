@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -64,6 +65,14 @@ class OptionsTest {
         // 시간 기준을 안 정하면 확인할 때마다
         assertEquals(new FlushConfig(FlushConfig.NEVER, 100, 100),
                 Options.parse("--log-flush-scheduler-interval-ms", "100").flushConfig());
+    }
+
+    @Test
+    void 직접_정한_옵션은_Kafka_의_설정_이름으로() {
+        assertEquals(Map.of(), Options.parse().nodeConfig(9092).given());
+        assertEquals(Map.of("log.segment.bytes", "2000000", "min.insync.replicas", "2"), Options.parse(
+                "--log-segment-bytes", "2000000", "--min-insync-replicas", "2", "--no-dashboard").nodeConfig(9092)
+                .given());
     }
 
     private static ReplicationConfig replication(String... args) {

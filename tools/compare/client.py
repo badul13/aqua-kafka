@@ -213,6 +213,24 @@ def epochs(label, v, name, *parts, **k):
                 lambda p: dict(ReplicaId=-1, Topics=[dict(Topic=name, Partitions=data)], **k))
 
 
+def without_elr(config):
+    """ELR 이 켜진 Kafka 가 클러스터에 따로 저장하는 min.insync.replicas 제외 - aqua-kafka 에 없는 기능"""
+    if config['Name'] == 'min.insync.replicas' and config.get('ConfigSource') == 3:
+        config['ConfigSource'] = 5
+        config['Synonyms'] = [one for one in config['Synonyms'] if one['Source'] != 3]
+    return config
+
+
+def configs(label, v, *resources, **k):
+    """토픽 설정 - Kafka 는 해시 순서라 이름순으로 정렬, 대상은 (종류, 이름, 물어볼 설정)"""
+    asked = dict(Resources=[dict(ResourceType=kind, ResourceName=name, ConfigurationKeys=keys)
+                            for kind, name, keys in resources], **k)
+    found = [call(port, 'DescribeConfigs', v, asked) for port in (REAL, OURS)]
+    for result in found[0]['Results'] + found[1]['Results']:
+        result['Configs'] = sorted(map(without_elr, result['Configs']), key=lambda one: one['Name'])
+    check(f'DescribeConfigs v{v} {label}', *found)
+
+
 def settle(name):
     """오래된 파일 삭제가 양쪽에서 끝날 때까지 - 첫 삭제는 켜고 30초 뒤, 시작 오프셋이 3초 동안 그대로면 끝"""
     started, before, still = time.time(), None, 0

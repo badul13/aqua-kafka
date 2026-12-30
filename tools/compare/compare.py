@@ -2,7 +2,8 @@
 같은 요청을 진짜 Kafka 와 aqua-kafka 에 보내고 응답 비교 - 실행은 run.sh
 
 비교 제외 - null 레코드 쓰기(Kafka 4.3.0 은 응답 없이 멈춤), v7 전의 없는 압축 번호(시작 오프셋 값만 다름),
-            토픽 번호·클러스터 번호·프로듀서 번호·포트 값, ApiVersions 의 지원·기능 목록, CreateTopics 의 설정 목록
+            토픽 번호·클러스터 번호·프로듀서 번호·포트 값, ApiVersions 의 지원·기능 목록, CreateTopics 의 설정 목록,
+            토픽 말고 다른 대상의 설정, ELR 이 클러스터에 저장하는 min.insync.replicas
 다른 응답이 있으면 종료 코드 1
 """
 import gzip
@@ -121,6 +122,26 @@ for v in range(1, 7):
     produce('다시 만든 토픽', 9, n('a'), again, (0, batch(n=2)))
     fetch('다시 만든 토픽에 쓴 것', 12, n('a'), again, (0, 0, 1 << 20, {}), (1, 0, 1 << 20, {}))
     fetch('다시 만든 토픽에 옛 번호로', 13, n('a'), tid['a'], (0, 0, 1 << 20, {}))
+
+# DescribeConfigs - 버전마다 같은 시나리오
+create(T('configs'))
+for v in range(1, 5):
+    ask = lambda label, *resources, **k: configs(label, v, *resources, **k)
+    name = T('configs')
+    ask('전부', (2, name, None))
+    ask('출처까지', (2, name, None), IncludeSynonyms=True)
+    if v >= 3:
+        ask('설명까지', (2, name, None), IncludeSynonyms=True, IncludeDocumentation=True)
+    ask('일부', (2, name, ['retention.ms', 'no.such', 'segment.bytes', 'retention.ms']), IncludeSynonyms=True)
+    ask('빈 설정 목록', (2, name, []))
+    ask('모르는 설정만', (2, name, ['no.such']))
+    ask('같은 토픽 두 번', (2, name, ['retention.ms']), (2, name, ['segment.ms']))
+    ask('없는 토픽', (2, T('none'), None))
+    ask('이름 규칙 위반', (2, 'a b', None), (2, '', None), (2, 'x' * 250, None))
+    ask('섞임', (2, T('none'), None), (2, name, ['segment.ms']))
+    ask('빈 목록')
+    for kind in (-1, 0, 1, 3, 5, 9, 99):
+        ask(f'모르는 종류 {kind}', (kind, 'x', None), (2, name, ['segment.ms']))
 
 time.sleep(1)
 for port in (REAL, OURS):

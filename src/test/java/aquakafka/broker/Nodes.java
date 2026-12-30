@@ -10,6 +10,7 @@ import aquakafka.storage.LogConfig;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static aquakafka.protocol.FieldNames.*;
 
@@ -40,6 +41,6 @@ public final class Nodes {
     public static Node create(Path data, int port, int defaultPartitions, boolean autoCreate, LogConfig log,
                               GroupConfig groups) throws IOException {
         return new Node(new Node.Config(data, null, "127.0.0.1", port, autoCreate,
-                ClusterConfig.standalone(1, "127.0.0.1", port, defaultPartitions), log, groups));
+                ClusterConfig.standalone(1, "127.0.0.1", port, defaultPartitions), log, groups, Map.of()));
     }
 }

@@ -34,6 +34,8 @@ for i in range(5):
     fetch(f'재시작 후 늘린 파티션 {i}', 12, name, tid, (i, 0, 1 << 20, {}))
 produce('재시작 후 늘린 파티션에 쓰기', 9, name, tid, (2, batch()), (3, batch()))
 
+configs('재시작 후', 4, (2, T('configs'), None), (2, '__consumer_offsets', None), IncludeSynonyms=True)
+
 name, tid = again('gone-a', '-v6')
 fetch('재시작 후 다시 만든 토픽', 12, name, tid, (0, 0, 1 << 20, {}), (1, 0, 1 << 20, {}))
 for one in ('b', 'c', 'd'):

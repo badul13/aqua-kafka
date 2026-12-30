@@ -151,11 +151,25 @@ const FIELD_GLOSS: Record<string, string> = {
   GroupsNames: '지울 그룹',
   Results: '그룹별 결과',
   TopicNames: '토픽 이름 목록',
+  Resources: '조회 대상',
+  ResourceType: '대상 종류',
+  ResourceName: '대상 이름',
+  ConfigurationKeys: '설정',
+  IncludeSynonyms: '출처 포함',
+  IncludeDocumentation: '설명 포함',
+  ReadOnly: '읽기 전용',
+  ConfigSource: '값을 정한 곳',
+  IsSensitive: '비밀 값',
+  Synonyms: '값의 출처',
+  Source: '정한 곳',
+  ConfigType: '값의 타입',
+  Documentation: '설명',
 }
 
 /** 요청 종류에 따라 뜻이 다른 이름 */
 const API_GLOSS: Record<string, Record<string, string>> = {
   CreatePartitions: { Count: '늘린 뒤 파티션 수', Results: '토픽별 결과' },
+  DescribeConfigs: { Results: '대상별 결과', Configs: '설정 목록', Value: '값' },
   FindCoordinator: { Key: '찾는 이름' },
   SyncGroup: { Assignments: '멤버별 배정' },
   OffsetFetch: { Metadata: '메모' },

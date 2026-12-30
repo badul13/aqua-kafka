@@ -17,6 +17,8 @@ public final class FieldNames {
     public static final FieldName<Boolean> INCLUDE_AUTHORIZED_OPERATIONS = bool("IncludeAuthorizedOperations");
     public static final FieldName<Boolean> INCLUDE_CLUSTER_AUTHORIZED_OPERATIONS =
             bool("IncludeClusterAuthorizedOperations");
+    public static final FieldName<Boolean> INCLUDE_DOCUMENTATION = bool("IncludeDocumentation");
+    public static final FieldName<Boolean> INCLUDE_SYNONYMS = bool("IncludeSynonyms");
     public static final FieldName<Boolean> INCLUDE_TOPIC_AUTHORIZED_OPERATIONS =
             bool("IncludeTopicAuthorizedOperations");
     public static final FieldName<Boolean> IN_CONTROLLED_SHUTDOWN = bool("InControlledShutdown");
@@ -37,12 +39,15 @@ public final class FieldNames {
     public static final FieldName<Boolean> ZK_MIGRATION_READY = bool("ZkMigrationReady");
 
     public static final FieldName<Byte> CONFIG_SOURCE = int8("ConfigSource");
+    public static final FieldName<Byte> CONFIG_TYPE = int8("ConfigType");
     public static final FieldName<Byte> FENCED_CHANGE = int8("Fenced");
     public static final FieldName<Byte> IN_CONTROLLED_SHUTDOWN_CHANGE = int8("InControlledShutdown");
     public static final FieldName<Byte> ISOLATION_LEVEL = int8("IsolationLevel");
     public static final FieldName<Byte> KEY_TYPE = int8("KeyType");
     public static final FieldName<Byte> LEADER_RECOVERY_STATE = int8("LeaderRecoveryState");
     public static final FieldName<Byte> MAGIC = int8("Magic");
+    public static final FieldName<Byte> RESOURCE_TYPE = int8("ResourceType");
+    public static final FieldName<Byte> SOURCE = int8("Source");
 
     public static final FieldName<Short> ACKS = int16("Acks");
     public static final FieldName<Short> API_KEY = int16("ApiKey");
@@ -156,6 +161,7 @@ public final class FieldNames {
     public static final FieldName<String> CLIENT_SOFTWARE_VERSION = string("ClientSoftwareVersion");
     public static final FieldName<String> CLUSTER_ID = string("ClusterId");
     public static final FieldName<String> COMMITTED_METADATA = string("CommittedMetadata");
+    public static final FieldName<String> DOCUMENTATION = string("Documentation");
     public static final FieldName<String> ERROR_MESSAGE = string("ErrorMessage");
     public static final FieldName<String> GROUP = string("Group");
     public static final FieldName<String> GROUP_ID = string("GroupId");
@@ -175,6 +181,7 @@ public final class FieldNames {
     public static final FieldName<String> RACK = string("Rack");
     public static final FieldName<String> RACK_ID = string("RackId");
     public static final FieldName<String> REASON = string("Reason");
+    public static final FieldName<String> RESOURCE_NAME = string("ResourceName");
     public static final FieldName<String> TOPIC = string("Topic");
     public static final FieldName<String> TOPIC_NAME = string("TopicName");
     public static final FieldName<String> TRANSACTIONAL_ID = string("TransactionalId");
@@ -223,9 +230,11 @@ public final class FieldNames {
     public static final FieldName<List<Struct>> PREFERRED_CANDIDATES = structs("PreferredCandidates");
     public static final FieldName<List<Struct>> PROTOCOLS = structs("Protocols");
     public static final FieldName<List<Struct>> RECORD_ERRORS = structs("RecordErrors");
+    public static final FieldName<List<Struct>> RESOURCES = structs("Resources");
     public static final FieldName<List<Struct>> RESPONSES = structs("Responses");
     public static final FieldName<List<Struct>> RESULTS = structs("Results");
     public static final FieldName<List<Struct>> SUPPORTED_FEATURES = structs("SupportedFeatures");
+    public static final FieldName<List<Struct>> SYNONYMS = structs("Synonyms");
     public static final FieldName<List<Struct>> TOPICS = structs("Topics");
     public static final FieldName<List<Struct>> TOPIC_DATA = structs("TopicData");
     public static final FieldName<List<Struct>> VOTERS = structs("Voters");
@@ -243,6 +252,7 @@ public final class FieldNames {
     public static final FieldName<List<Integer>> REPLICAS = int32s("Replicas");
     public static final FieldName<List<Integer>> REPLICA_NODES = int32s("ReplicaNodes");
 
+    public static final FieldName<List<String>> CONFIGURATION_KEYS = strings("ConfigurationKeys");
     public static final FieldName<List<String>> COORDINATOR_KEYS = strings("CoordinatorKeys");
     public static final FieldName<List<String>> GROUPS_NAMES = strings("GroupsNames");
     public static final FieldName<List<String>> GROUP_IDS = strings("Groups");

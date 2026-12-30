@@ -2,6 +2,7 @@ package aquakafka.observe;
 
 import static aquakafka.protocol.FieldNames.*;
 
+import aquakafka.cluster.ConfigResource;
 import aquakafka.protocol.ApiNames;
 import aquakafka.protocol.ErrorCode;
 import aquakafka.protocol.RequestHeader;
@@ -62,6 +63,7 @@ public record Narration(String question, String answer, String group, List<Strin
             case CREATE_TOPICS -> createTopics(request, response);
             case CREATE_PARTITIONS -> createPartitions(request, response);
             case DELETE_TOPICS -> deleteTopics(response);
+            case DESCRIBE_CONFIGS -> describeConfigs(response);
             case FIND_COORDINATOR -> GroupNarration.findCoordinator(request, response);
             case JOIN_GROUP -> GroupNarration.join(request, response);
             case SYNC_GROUP -> GroupNarration.sync(request, response);
@@ -146,6 +148,21 @@ public record Narration(String question, String answer, String group, List<Strin
         List<Struct> results = response.structs(RESPONSES);
         return results.size() == 1 ? one(results, "토픽 삭제", done(false))
                 : many(results, "토픽 " + results.size() + "개 삭제", false);
+    }
+
+    private static Narration describeConfigs(Struct response) {
+        List<Struct> results = response.structs(RESULTS);
+        List<String> names = results.stream()
+                .filter(result -> ConfigResource.of(result).filter(ConfigResource.TOPIC::equals).isPresent())
+                .map(result -> result.string(RESOURCE_NAME)).limit(MAX_TOPICS).toList();
+        if (results.size() != 1) {
+            long failed = results.stream().filter(result -> result.int16(ERROR_CODE) != 0).count();
+            return new Narration("설정 " + results.size() + "곳 조회",
+                    failed == 0 ? "모두 있음" : failed + "개 조회 실패", names, false, failed > 0);
+        }
+        int error = results.getFirst().int16(ERROR_CODE);
+        return new Narration("설정 조회", error != 0 ? reason(error)
+                : "설정 " + results.getFirst().structs(CONFIGS).size() + "개", names, false, error != 0);
     }
 
     private static String done(boolean check) {

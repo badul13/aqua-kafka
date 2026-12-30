@@ -40,9 +40,10 @@ public final class Broker implements AutoCloseable {
     /**
      * @param host            클라이언트에게 알려 주는 주소 - 첫 접속 뒤에는 이 주소로 다시 접속
      * @param offsetsReplicas __consumer_offsets 의 사본 수
+     * @param given           직접 정한 브로커 설정 - Kafka 의 설정 이름 → 값
      */
     public record Config(int nodeId, String clusterId, String host, int port, boolean autoCreateTopics,
-                         int offsetsReplicas) {
+                         int offsetsReplicas, Map<String, String> given) {
     }
 
     private static final Pattern SOFTWARE = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
@@ -69,6 +70,7 @@ public final class Broker implements AutoCloseable {
     private final FetchHandler fetch;
     private final ListOffsetsHandler listOffsets;
     private final LeaderEpochHandler leaderEpochs;
+    private final DescribeConfigsHandler configs;
     private final GroupCoordinator groups;
     private final GroupHandler groupHandler;
 
@@ -86,6 +88,7 @@ public final class Broker implements AutoCloseable {
         fetch = new FetchHandler(topics);
         listOffsets = new ListOffsetsHandler(topics);
         leaderEpochs = new LeaderEpochHandler(topics);
+        configs = new DescribeConfigsHandler(topics, config.given());
         groups = new GroupCoordinator(groupConfig);
         groupHandler = new GroupHandler(topics, groups, this::create);
     }
@@ -165,6 +168,7 @@ public final class Broker implements AutoCloseable {
             case CREATE_TOPICS -> createTopics(header, body, clientHost);
             case CREATE_PARTITIONS -> createPartitions(header, body, clientHost);
             case DELETE_TOPICS -> deleteTopics(header, body, clientHost);
+            case DESCRIBE_CONFIGS -> completedFuture(configs.handle(body));
             case INIT_PRODUCER_ID -> initProducerId(body);
             case FIND_COORDINATOR -> completedFuture(groupHandler.findCoordinator(version, body));
             case JOIN_GROUP -> groups.join(version, header.clientId(), clientHost, body);

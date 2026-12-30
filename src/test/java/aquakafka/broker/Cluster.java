@@ -75,7 +75,7 @@ final class Cluster implements AutoCloseable {
             SocketServer sockets = new SocketServer(self.host(), ports.get(id - 1), new Recorder());
             Node node = new Node(new Node.Config(data.resolve("node-" + id), "cluster", self.host(), self.port(), true,
                     new ClusterConfig(id, voters, TIMING, SESSION, HEARTBEAT, balanceInterval, 1, replication), log,
-                    new GroupConfig(3, 0, 1, 60_000, 10, 60_000, 60_000)));
+                    new GroupConfig(3, 0, 1, 60_000, 10, 60_000, 60_000), Map.of()));
             sockets.start(node.broker());
             node.start();
             running.put(id, new Running(node, sockets));

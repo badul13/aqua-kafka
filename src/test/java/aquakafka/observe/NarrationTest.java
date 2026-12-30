@@ -248,9 +248,26 @@ class NarrationTest {
                 epochs(0, 1, 9));
     }
 
+    private Narration configs(int type, String... names) {
+        return tell(Api.DESCRIBE_CONFIGS, 4, new Struct().set(INCLUDE_SYNONYMS, false).set(INCLUDE_DOCUMENTATION, false)
+                .set(RESOURCES, Stream.of(names).map(name -> new Struct().set(RESOURCE_TYPE, (byte) type)
+                        .set(RESOURCE_NAME, name).set(CONFIGURATION_KEYS, null)).toList()));
+    }
+
+    @Test
+    void 설정_조회() {
+        create(false, "a", "b");
+        assertEquals(new Narration("설정 조회", "설정 33개", List.of("a"), false, false), configs(2, "a"));
+        assertEquals(new Narration("설정 조회", "없는 토픽", List.of("none"), false, true), configs(2, "none"));
+        assertEquals(new Narration("설정 조회", "잘못된 요청", List.of(), false, true), configs(4, "1"));
+        assertEquals(new Narration("설정 2곳 조회", "모두 있음", List.of("a", "b"), false, false), configs(2, "a", "b"));
+        assertEquals(new Narration("설정 2곳 조회", "1개 조회 실패", List.of("a", "none"), false, true),
+                configs(2, "a", "none"));
+    }
+
     @Test
     void 지원_기능_확인과_처리_못_한_요청() {
-        assertEquals(new Narration("지원 기능 확인", "21가지 지원", List.of(), false, false),
+        assertEquals(new Narration("지원 기능 확인", "22가지 지원", List.of(), false, false),
                 tell(Api.API_VERSIONS, 0, new Struct()));
         assertEquals(new Narration("지원 기능 확인", "모르는 버전 · 낮은 버전 안내", List.of(), false, true),
                 tell(Api.API_VERSIONS, 99, null));

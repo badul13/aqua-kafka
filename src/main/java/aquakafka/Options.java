@@ -15,6 +15,7 @@ import aquakafka.storage.LogConfig;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,6 +86,8 @@ final class Options {
     boolean help;
     /** 기동하면서 만들 토픽 - 이름 → 파티션 수, -1 이면 기본 개수 */
     final Map<String, Integer> topics = new LinkedHashMap<>();
+    /** 직접 정한 옵션 - Kafka 의 설정 이름 → 값 */
+    private final Map<String, String> given = new HashMap<>();
 
     private static final Map<String, BiConsumer<Options, OptionValue>> SETTERS = Map.ofEntries(
             entry("--port", (options, value) -> options.port = value.number(0, MAX_PORT)),
@@ -157,7 +160,9 @@ final class Options {
         if (!words.hasNext()) {
             throw new Invalid(name + " 값 없음");
         }
-        SETTERS.get(name).accept(this, new OptionValue(name, words.next()));
+        OptionValue value = new OptionValue(name, words.next());
+        SETTERS.get(name).accept(this, value);
+        given.put(name.substring("--".length()).replace('-', '.'), value.text());
     }
 
     private void fillFromVoters() {
@@ -219,7 +224,8 @@ final class Options {
                         ReplicationConfig.FETCH_WAIT, ReplicationConfig.FETCH_BACKOFF));
         LogConfig log = new LogConfig(segmentBytes, rollMillis, retentionBytes, retentionMillis, retentionCheckMillis,
                 LogConfig.DEFAULT.indexIntervalBytes(), flushConfig());
-        return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig());
+        return new Node.Config(logDir, clusterId, advertisedHost, port, autoCreateTopics, cluster, log, groupConfig(),
+                Map.copyOf(given));
     }
 
     FlushConfig flushConfig() {

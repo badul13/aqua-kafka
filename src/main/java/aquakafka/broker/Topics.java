@@ -1,6 +1,7 @@
 package aquakafka.broker;
 
 import aquakafka.cluster.ClusterImage;
+import aquakafka.cluster.TopicConfig;
 import aquakafka.cluster.TopicNames;
 import aquakafka.protocol.Uuids;
 import aquakafka.replica.Replica;
@@ -27,6 +28,10 @@ public final class Topics {
 
     /** offsets.topic.segment.bytes 기본값 */
     private static final int OFFSETS_SEGMENT_BYTES = 100 * 1024 * 1024;
+    /** 그룹마다 마지막 기록은 항상 보존 (GroupCoordinatorService.groupMetadataTopicConfigs) */
+    private static final Map<String, String> OFFSETS_CONFIGS = Map.of(TopicConfig.CLEANUP_POLICY.key(), "compact",
+            TopicConfig.COMPRESSION_TYPE.key(), "producer",
+            TopicConfig.SEGMENT_BYTES.key(), String.valueOf(OFFSETS_SEGMENT_BYTES));
 
     private final int nodeId;
     private final LogConfig config;
@@ -149,6 +154,11 @@ public final class Topics {
     /** 요청이 가리키는 토픽 - 번호가 있으면 번호로, 없으면 이름으로 */
     Optional<Topic> find(UUID id, String name) {
         return id.equals(Uuids.ZERO) ? get(name) : get(id);
+    }
+
+    /** 토픽에 정해진 설정 - 이름 → 값 */
+    Map<String, String> configs(Topic topic) {
+        return topic.name().equals(TopicNames.CONSUMER_OFFSETS) ? OFFSETS_CONFIGS : Map.of();
     }
 
     public Optional<String> nameOf(UUID id) {

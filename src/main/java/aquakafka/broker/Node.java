@@ -21,6 +21,7 @@ import aquakafka.storage.PartitionLog;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -32,9 +33,10 @@ public final class Node implements AutoCloseable {
     /**
      * @param clusterId 이 클러스터여야 함 - null 이면 폴더에 적힌 대로, 새 폴더면 새로 만듦
      * @param host      클라이언트에게 알려 주는 주소
+     * @param given     직접 정한 브로커 설정 - Kafka 의 설정 이름 → 값, 설정을 물으면 출처로 표시
      */
     public record Config(Path directory, String clusterId, String host, int port, boolean autoCreateTopics,
-                         ClusterConfig cluster, LogConfig log, GroupConfig groups) {
+                         ClusterConfig cluster, LogConfig log, GroupConfig groups, Map<String, String> given) {
     }
 
     private final DataFolder folder;
@@ -66,7 +68,7 @@ public final class Node implements AutoCloseable {
         requests = new ControllerClient(cluster, controller, "forwarding");
         isrChanges = new ControllerClient(cluster, controller, "isr");
         Broker.Config own = new Broker.Config(cluster.nodeId(), folder.clusterId(), config.host, config.port,
-                config.autoCreateTopics, cluster.replication().offsetsReplicas());
+                config.autoCreateTopics, cluster.replication().offsetsReplicas(), config.given);
         lifecycle = new Lifecycle(cluster, own, folder.directoryId(), heartbeats);
         replicas = new Replicas(cluster, lifecycle::epoch, isrChanges);
         topics = new Topics(cluster.nodeId(), config.log, logs, replicas);
